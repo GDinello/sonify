@@ -99,7 +99,12 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
 .fname{font-family:var(--f-mono);font-size:14px;font-weight:500;overflow-wrap:anywhere;min-width:0}
 .meta{display:flex;flex-wrap:wrap;gap:6px 16px;color:var(--muted);font-size:12.5px;font-variant-numeric:tabular-nums;font-family:var(--f-mono)}
 .stage{position:relative;background:var(--code-bg);box-shadow:inset 0 0 0 1px var(--grid),inset 0 0 40px var(--grid);border:1px solid var(--line);border-radius:8px;overflow:hidden;cursor:pointer;touch-action:none}
-#wave{display:block;width:100%;height:260px}
+#wave{display:block;width:100%;height:220px}
+/* the spectrogram is an instrument screen: always a dark ground, in both themes */
+.specwrap{position:relative;border-top:1px solid var(--line);background:#050806}
+#spec{display:block;width:100%;height:170px}
+.specmode{position:absolute;left:6px;top:6px;font:11px/1.6 var(--f-mono);color:#bfe9cc;background:rgba(5,8,6,.75);border:1px solid rgba(62,224,127,.35);border-radius:4px;padding:0 6px;cursor:pointer}
+.specmode:hover{border-color:#3ee07f}
 .statusrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
 .transport{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .transport label{display:flex;gap:6px;align-items:center;color:var(--muted);font-size:13px}
@@ -196,6 +201,10 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
     </div>
     <div class="stage" id="stage" title="Drag to select, click to play from here">
       <canvas id="wave" aria-label="Waveform of the imported data. Drag to select a part, click to play from that point."></canvas>
+      <div class="specwrap">
+        <canvas id="spec" aria-label="Spectrogram: time left to right, frequency bottom to top, brightness shows loudness"></canvas>
+        <button class="specmode" id="specMode" title="Switch the frequency scale">log scale</button>
+      </div>
     </div>
     <div class="statusrow">
       <div class="transport">
@@ -383,8 +392,112 @@ function css(name) { return getComputedStyle(document.documentElement).getProper
 function draw() {
   const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
-  peaks = null; drawFrame();
+  const sw = Math.round(sc.clientWidth * dpr), sh = Math.round(sc.clientHeight * dpr);
+  if (sc.width !== sw || sc.height !== sh) { sc.width = sw; sc.height = sh; }
+  peaks = null; scheduleSpec(); drawFrame();
 }
+
+/* ---------- spectrogram: short FFTs across the sound, drawn once into an offscreen image ---------- */
+const sc = $('spec'), sg = sc.getContext('2d'), specImg = document.createElement('canvas');
+let specKey = '', specT = 0, specLog = true;
+function fftMag(re, im, N) { // in-place radix-2 FFT, then magnitudes into re
+  for (let i = 1, j = 0; i < N; i++) { let bit = N >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit; if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+  for (let len = 2; len <= N; len <<= 1) {
+    const ang = -2 * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang), h = len >> 1;
+    for (let i = 0; i < N; i += len) {
+      let cr = 1, ci = 0;
+      for (let k = 0; k < h; k++) {
+        const a = i + k, b = a + h, tr = re[b] * cr - im[b] * ci, ti = re[b] * ci + im[b] * cr;
+        re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
+        const nr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = nr;
+      }
+    }
+  }
+  for (let k = 0; k <= N / 2; k++) re[k] = Math.hypot(re[k], im[k]);
+}
+// dark → green → yellow-white, like phosphor
+const PAL = new Uint8Array(256 * 3);
+for (let i = 0; i < 256; i++) {
+  const t = i / 255, st = [[0, 5, 8, 6], [.25, 6, 60, 40], [.5, 20, 150, 75], [.75, 90, 225, 120], [.9, 200, 245, 140], [1, 255, 255, 225]];
+  let k = 0; while (k < st.length - 2 && t > st[k + 1][0]) k++;
+  const [t0, r0, g0, b0] = st[k], [t1, r1, g1, b1] = st[k + 1], f = Math.min(1, Math.max(0, (t - t0) / (t1 - t0)));
+  PAL[i * 3] = r0 + (r1 - r0) * f; PAL[i * 3 + 1] = g0 + (g1 - g0) * f; PAL[i * 3 + 2] = b0 + (b1 - b0) * f;
+}
+function scheduleSpec() {
+  const key = S.chans.length ? [sc.width, sc.height, S.chans[0].length, specLog].join('|') : '';
+  if (key && key === specKey && specImg._src === S.chans[0]) return;
+  clearTimeout(specT); specT = setTimeout(buildSpec, 60);
+}
+function buildSpec() {
+  const W = sc.width, H = sc.height; if (!W || !H) return;
+  if (!S.chans.length) { specKey = ''; specImg.width = 1; drawSpecFrame(); return; }
+  const len = S.chans[0].length, N = len >= 8192 ? 2048 : len >= 2048 ? 1024 : 256, half = N / 2, nyq = S.rate / 2;
+  const win = new Float32Array(N); for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
+  const cols = new Array(W), re = new Float32Array(N), im = new Float32Array(N), nch = S.chans.length;
+  let top = -200;
+  for (let x = 0; x < W; x++) {
+    const c = Math.floor((S.view[0] + (x + 0.5) / W * (S.view[1] - S.view[0])) * len) - half;
+    for (let i = 0; i < N; i++) { const j = c + i; let v = 0; if (j >= 0 && j < len) { for (let ch = 0; ch < nch; ch++) v += S.chans[ch][j]; v /= nch; } re[i] = v * win[i]; im[i] = 0; }
+    fftMag(re, im, N);
+    const col = new Float32Array(half + 1);
+    for (let k = 0; k <= half; k++) { const db = 20 * Math.log10(re[k] / (N / 4) + 1e-12); col[k] = db; if (db > top) top = db; }
+    cols[x] = col;
+  }
+  // map rows to bins (log: 20 Hz at the bottom; linear: 0 Hz)
+  const fmin = Math.max(20, S.rate / N), rows = new Float32Array(H * 2);
+  for (let y = 0; y < H; y++) {
+    const u0 = 1 - (y + 1) / H, u1 = 1 - y / H;
+    const f0 = specLog ? fmin * (nyq / fmin) ** u0 : u0 * nyq, f1 = specLog ? fmin * (nyq / fmin) ** u1 : u1 * nyq;
+    rows[y * 2] = f0 / nyq * half; rows[y * 2 + 1] = f1 / nyq * half;
+  }
+  specImg.width = W; specImg.height = H;
+  const ictx = specImg.getContext('2d'), img = ictx.createImageData(W, H), d = img.data, range = 80;
+  for (let x = 0; x < W; x++) {
+    const col = cols[x];
+    for (let y = 0; y < H; y++) {
+      const a = rows[y * 2], b = rows[y * 2 + 1];
+      let db;
+      if (b - a < 1) { const k = Math.min(half - 1, Math.floor((a + b) / 2)), f = (a + b) / 2 - k; db = col[k] * (1 - f) + col[k + 1] * f; }
+      else { db = -300; for (let k = Math.floor(a); k <= Math.min(half, Math.ceil(b)); k++) if (col[k] > db) db = col[k]; }
+      const t = Math.max(0, Math.min(255, Math.round((db - (top - range)) / range * 255))), o = (y * W + x) * 4;
+      d[o] = PAL[t * 3]; d[o + 1] = PAL[t * 3 + 1]; d[o + 2] = PAL[t * 3 + 2]; d[o + 3] = 255;
+    }
+  }
+  ictx.putImageData(img, 0, 0);
+  // frequency labels
+  const dpr = window.devicePixelRatio || 1;
+  ictx.font = (10 * dpr) + 'px "IBM Plex Mono", ui-monospace, monospace'; ictx.textAlign = 'right'; ictx.textBaseline = 'middle';
+  const marks = specLog ? [50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000] : [0.25, 0.5, 0.75].map(k => Math.round(nyq * k / 100) * 100);
+  for (const f of marks) {
+    if (f >= nyq * 0.97 || f < fmin) continue;
+    const u = specLog ? Math.log(f / fmin) / Math.log(nyq / fmin) : f / nyq, y = Math.round((1 - u) * H);
+    if (y < 10 * dpr || y > H - 6 * dpr) continue;
+    ictx.fillStyle = 'rgba(191,233,204,.28)'; ictx.fillRect(W - 34 * dpr, y, 6 * dpr, Math.max(1, dpr));
+    const lab = f >= 1000 ? (f / 1000) + 'k' : String(f), tw = ictx.measureText(lab).width;
+    ictx.fillStyle = 'rgba(5,8,6,.7)'; ictx.fillRect(W - tw - 7 * dpr, y - 6 * dpr, tw + 6 * dpr, 12 * dpr);
+    ictx.fillStyle = 'rgba(205,240,215,.95)'; ictx.fillText(lab, W - 4 * dpr, y);
+  }
+  ictx.textBaseline = 'top'; { const lab = (nyq >= 1000 ? (nyq / 1000).toFixed(nyq % 1000 ? 1 : 0) + 'k' : nyq) + ' Hz', tw = ictx.measureText(lab).width; ictx.fillStyle = 'rgba(5,8,6,.7)'; ictx.fillRect(W - tw - 7 * dpr, 2 * dpr, tw + 6 * dpr, 13 * dpr); ictx.fillStyle = 'rgba(205,240,215,.95)'; }
+  ictx.fillText((nyq >= 1000 ? (nyq / 1000).toFixed(nyq % 1000 ? 1 : 0) + 'k' : nyq) + ' Hz', W - 4 * dpr, 4 * dpr);
+  specKey = [W, H, len, specLog].join('|'); specImg._src = S.chans[0];
+  drawSpecFrame();
+}
+function drawSpecFrame() {
+  const W = sc.width, H = sc.height, dpr = window.devicePixelRatio || 1;
+  sg.fillStyle = '#050806'; sg.fillRect(0, 0, W, H);
+  if (!S.chans.length || specImg.width !== W) return;
+  sg.drawImage(specImg, 0, 0);
+  const vx = f => (f - S.view[0]) / (S.view[1] - S.view[0]) * W;
+  if (S.sel) {
+    const x0 = Math.round(vx(S.sel[0])), x1 = Math.max(x0 + 1, Math.round(vx(S.sel[1])));
+    sg.fillStyle = 'rgba(5,8,6,.55)'; sg.fillRect(0, 0, x0, H); sg.fillRect(x1, 0, W - x1, H);
+    sg.fillStyle = '#3ee07f'; sg.fillRect(x0, 0, Math.max(1, dpr), H); sg.fillRect(x1 - Math.max(1, dpr), 0, Math.max(1, dpr), H);
+  }
+  const len = S.chans[0].length, pos = playPos();
+  if (pos > 0 || P.src) { const x = Math.round(vx(pos * S.rate / len)); sg.fillStyle = '#ffffff'; sg.fillRect(x - dpr, 0, 2 * dpr, H); }
+}
+$('specMode').addEventListener('pointerdown', e => e.stopPropagation());
+$('specMode').onclick = e => { e.stopPropagation(); specLog = !specLog; $('specMode').textContent = specLog ? 'log scale' : 'linear scale'; scheduleSpec(); };
 function computePeaks(W) {
   const out = S.chans.map(ch => {
     const mn = new Float32Array(W), mx = new Float32Array(W), v0 = S.view[0] * ch.length, step = (S.view[1] - S.view[0]) * ch.length / W;
@@ -401,7 +514,7 @@ function computePeaks(W) {
 function drawFrame() {
   const W = cv.width, H = cv.height, dpr = window.devicePixelRatio || 1;
   g.clearRect(0, 0, W, H);
-  const n = S.chans.length; if (!n) return;
+  const n = S.chans.length; if (!n) { drawSpecFrame(); return; }
   if (!peaks || peaks.W !== W) { peaks = computePeaks(W); peaks.W = W; }
   const vx = f => (f - S.view[0]) / (S.view[1] - S.view[0]) * W;
   g.fillStyle = css('--grid');
@@ -433,6 +546,7 @@ function drawFrame() {
     const x = Math.round(vx(pos * S.rate / len));
     g.fillStyle = css('--ink'); g.fillRect(x - dpr, 0, 2 * dpr, H);
   }
+  drawSpecFrame();
 }
 
 /* ---------- playback ---------- */

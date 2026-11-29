@@ -13,6 +13,8 @@ Open any file in the browser and hear its raw bytes as sound, like Audacity's
 - Drag on the waveform to select. Stretch the selection ×2, ×4 or ×10 (or shrink it)
   in tape, granular or stutter mode; reverse, delete or crop to it.
   Edits are replayed when you change the import settings.
+- A spectrogram under the waveform (log or linear frequency scale) that follows
+  every edit; you can select and seek on it too.
 - Export as WAV (16-bit, 24-bit, 32-bit float) or MP3 (320, 192, 128 kbps).
 
 ## Running it
