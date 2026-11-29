@@ -6,10 +6,11 @@ Open any file in the browser and hear its raw bytes as sound, like Audacity's
 - Read the bytes as 8, 16, 24 or 32-bit PCM, 32/64-bit float, U-Law or A-Law,
   either byte order, mono or stereo, from any start offset and at any sample rate
   (48 kHz by default).
-- Peak normalization (0.5 by default), DC offset removal, short fades, and an option
+- Safe levels by default: peak normalized to 0.25 (−12 dB), loudness capped at
+  −24 dB RMS, volume at half. Also DC offset removal, short fades, and an option
   that silences absurd float values, so random data stays at a sane level.
 - Drag on the waveform to select. Stretch the selection ×2, ×4 or ×10 (or shrink it)
-  in tape, granular or stutter mode; reverse, delete or crop to it; zoom the view to it.
+  in tape, granular or stutter mode; reverse, delete or crop to it.
   Edits are replayed when you change the import settings.
 - Export as WAV (16-bit, 24-bit, 32-bit float) or MP3 (320, 192, 128 kbps).
 

@@ -179,17 +179,18 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
       <button class="btn" data-rate="96000">96000</button>
     </div>
     <div class="rule"></div>
-    <label class="check"><input type="checkbox" id="norm" checked> Normalize peak to <input type="number" id="target" min="0.01" max="1" step="0.05" value="0.5"> <span class="unit" id="targetDb">−6.0 dB</span></label>
+    <label class="check"><input type="checkbox" id="norm" checked> Normalize peak to <input type="number" id="target" min="0.01" max="0.5" step="0.05" value="0.25"> <span class="unit" id="targetDb">−12.0 dB</span></label>
+    <label class="check"><input type="checkbox" id="cap" checked> Limit loudness to <input type="number" id="capDb" min="-40" max="-12" step="1" value="-24"> <span class="unit">dB RMS</span></label>
     <label class="check"><input type="checkbox" id="dc" checked> Remove DC offset</label>
     <label class="check"><input type="checkbox" id="fade" checked> 10 ms fade in and out</label>
     <label class="check"><input type="checkbox" id="tame" checked> Float: silence values beyond ±4</label>
-    <p class="hint">Settings apply as you change them. Normalizing to 0.5 keeps the loudest moment at half of full scale, so noisy files stay at a sane level. Without it, values are clipped to ±1 for safety. Random bytes read as floats are mostly tiny or enormous, so one giant value would make the rest silent; the float option drops those.</p>
+    <p class="hint">Settings apply as you change them. Raw data is often dense noise or square waves, which sound far louder than their peak suggests. So the loudest moment is normalized to 0.25 (−12 dB, the most allowed is 0.5), and the average loudness is then capped at −24 dB RMS, which brings harsh noise down further. Without normalizing, values are still clipped to ±1. Random bytes read as floats are mostly tiny or enormous, so one giant value would make the rest silent; the float option drops those.</p>
   </section>
 
   <section class="view" aria-label="Sound">
     <div class="fileinfo">
       <span class="fname" id="fname">—</span>
-      <span class="meta"><span id="fsize"></span><span id="ftype"></span><span id="viewInfo"></span></span>
+      <span class="meta"><span id="fsize"></span><span id="ftype"></span></span>
     </div>
     <div class="stage" id="stage" title="Drag to select, click to play from here">
       <canvas id="wave" aria-label="Waveform of the imported data. Drag to select a part, click to play from that point."></canvas>
@@ -199,7 +200,7 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
         <button class="btn primary" id="playBtn">Play</button>
         <button class="btn" id="stopBtn">Stop</button>
         <label><input type="checkbox" id="loop"> loop</label>
-        <label for="vol">volume <input type="range" id="vol" min="0" max="100" value="80"></label>
+        <label for="vol">volume <input type="range" id="vol" min="0" max="100" value="50"></label>
         <span class="time" id="time">0:00.0 / 0:00.0</span>
       </div>
       <span class="pill busy" id="status">Loading</span>
@@ -208,8 +209,6 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
       <div class="edit-head"><h2>Edit</h2><span class="meta" id="selInfo">Drag across the waveform to select a part</span></div>
       <div class="erow">
         <button class="btn primary" id="playSel">Play selection</button>
-        <button class="btn" id="zoomSel" title="Fill the waveform view with the selection">Zoom to selection</button>
-        <button class="btn" id="zoomAll" title="Show the whole sound">Zoom out</button>
         <button class="btn" id="selAll">Select all</button>
         <button class="btn" id="selNone">Deselect</button>
         <label for="smode">stretch by <select id="smode">
@@ -234,13 +233,14 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
         <button class="btn" id="eClear">Clear all edits</button>
         <span class="unit" id="editCount"></span>
       </div>
-      <p class="hint">Each tool works on the selection, or on the whole sound when nothing is selected. Delete removes the selection; Crop keeps only the selection. Zoom only changes the view, not the sound. After a stretch the new, longer part stays selected, so you can stack them. Edits survive changes to the import settings: they're replayed on the new reading of the file.</p>
+      <p class="hint">Each tool works on the selection, or on the whole sound when nothing is selected. Delete removes the selection; Crop keeps only the selection. After a stretch the new, longer part stays selected, so you can stack them. Edits survive changes to the import settings: they're replayed on the new reading of the file.</p>
     </div>
     <div class="stats">
       <div class="stat"><span>Duration</span><b id="sDur">—</b></div>
       <div class="stat"><span>Samples</span><b id="sLen">—</b></div>
       <div class="stat"><span>Raw peak</span><b id="sPeak">—</b></div>
       <div class="stat"><span>Gain applied</span><b id="sGain">—</b></div>
+      <div class="stat"><span>Loudness</span><b id="sRms">—</b></div>
     </div>
     <p class="hint">Try the same file as Unsigned 8-bit and as 32-bit float: the bytes don't change, only how they're read. Text and uncompressed images (BMP, TIFF, raw) tend to make tones and buzzes; zipped or compressed files (JPEG, MP4, ZIP) sound like noise. Raise the start offset to skip a file's header.</p>
   </section>
@@ -339,7 +339,16 @@ function decode() {
   let peak = 0;
   for (const ch of chans) for (let i = 0; i < ch.length; i++) { const a = Math.abs(ch[i]); if (a > peak) peak = a; }
   let gain = 1;
-  if ($('norm').checked && peak > 0) gain = (Math.min(1, Math.max(0.01, +$('target').value || 0.5))) / peak;
+  if ($('norm').checked && peak > 0) gain = (Math.min(0.5, Math.max(0.01, +$('target').value || 0.25))) / peak;
+  // loudness cap: dense noise has almost the same average level as its peak, so a peak target alone is not enough
+  let sq = 0, cnt = 0;
+  for (const ch of chans) for (let i = 0; i < ch.length; i += 2) { const v = ch[i]; sq += v * v; cnt++; }
+  const rms = cnt ? Math.sqrt(sq / cnt) : 0;
+  if ($('cap').checked && rms > 0) {
+    const capLin = 10 ** (Math.min(-12, Math.max(-40, +$('capDb').value || -24)) / 20);
+    if (rms * gain > capLin) gain = capLin / rms;
+  }
+  S.rms = Math.min(1, rms * gain);
   for (const ch of chans) for (let i = 0; i < ch.length; i++) { let v = ch[i] * gain; ch[i] = v > 1 ? 1 : v < -1 ? -1 : v; }
   if ($('fade').checked) {
     const rate = getRate(), n = Math.min(Math.floor(rate * 0.01), Math.floor(frames / 2));
@@ -358,6 +367,7 @@ function updateStats() {
   $('sDur').textContent = len ? fmtTime(len / S.rate) : '—';
   $('sLen').textContent = len ? len.toLocaleString() + (S.chans.length > 1 ? ' × 2' : '') : '—';
   $('sPeak').textContent = len ? (S.peak >= 1000 ? S.peak.toExponential(2) : S.peak.toFixed(3)) : '—';
+  $('sRms').textContent = len && S.rms > 0 ? (20 * Math.log10(S.rms)).toFixed(1) + ' dB RMS' : '—';
   $('sGain').textContent = len ? (S.gain === 1 ? '0 dB' : (20 * Math.log10(S.gain)).toFixed(1) + ' dB') : '—';
   updateTime();
 }
@@ -449,7 +459,7 @@ function play(from, region) {
     const buf = P.ctx.createBuffer(S.chans.length, len, S.rate);
     S.chans.forEach((ch, c) => buf.copyToChannel(ch, c));
     const src = P.ctx.createBufferSource(); src.buffer = buf; src.loop = $('loop').checked;
-    src.connect(P.gainNode); P.gainNode.gain.value = (+$('vol').value / 100) ** 2;
+    src.connect(P.gainNode); { const gn = P.gainNode.gain, t0 = P.ctx.currentTime; gn.cancelScheduledValues(t0); gn.setValueAtTime(0, t0); gn.linearRampToValueAtTime((+$('vol').value / 100) ** 2, t0 + 0.06); }
     const dur = len / S.rate; from = Math.max(0, Math.min(dur - 0.001, from ?? P.paused));
     if (from >= dur - 0.01) from = 0;
     if (region) {
@@ -465,7 +475,7 @@ function play(from, region) {
 }
 $('playBtn').onclick = () => P.src ? stop(true) : play();
 $('stopBtn').onclick = () => stop(false);
-$('vol').oninput = () => { if (P.gainNode) P.gainNode.gain.value = (+$('vol').value / 100) ** 2; };
+$('vol').oninput = () => { if (P.gainNode) { const gn = P.gainNode.gain; gn.cancelScheduledValues(P.ctx.currentTime); gn.setTargetAtTime((+$('vol').value / 100) ** 2, P.ctx.currentTime, 0.02); } };
 $('loop').onchange = () => { if (P.src) { const r = P.region; play(playPos(), r); } };
 let drag = null;
 const fracAt = e => { const r = cv.getBoundingClientRect(), k = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); return S.view[0] + k * (S.view[1] - S.view[0]); };
@@ -501,7 +511,7 @@ function changed() {
     if (wasPlaying && len) play(at * oldRate / S.rate);
   }, 120);
 }
-['enc', 'endian', 'chans', 'offset', 'amount', 'rate', 'norm', 'target', 'dc', 'fade', 'tame'].forEach(id => {
+['enc', 'endian', 'chans', 'offset', 'amount', 'rate', 'norm', 'target', 'cap', 'capDb', 'dc', 'fade', 'tame'].forEach(id => {
   $(id).addEventListener('input', changed); $(id).addEventListener('change', changed);
 });
 $('target').addEventListener('input', () => {
@@ -614,9 +624,7 @@ function updateEdit() {
   $('selInfo').textContent = !has ? '' : S.sel
     ? 'Selected ' + fmtTime(S.sel[0] * d) + ' – ' + fmtTime(S.sel[1] * d) + ' · ' + ((S.sel[1] - S.sel[0]) * d).toFixed(2) + ' s'
     : 'Nothing selected: tools work on the whole sound';
-  $('playSel').disabled = !S.sel; $('selNone').disabled = !S.sel; $('zoomSel').disabled = !S.sel; $('eCrop').disabled = !S.sel;
-  const zoomed = S.view[0] > 0 || S.view[1] < 1; $('zoomAll').disabled = !zoomed;
-  $('viewInfo').textContent = zoomed && has ? 'viewing ' + fmtTime(S.view[0] * d) + ' – ' + fmtTime(S.view[1] * d) + ' (' + (1 / (S.view[1] - S.view[0])).toFixed(1) + '× zoom)' : '';
+  $('playSel').disabled = !S.sel; $('selNone').disabled = !S.sel; $('eCrop').disabled = !S.sel;
   $('eUndo').disabled = !S.ops.length; $('eClear').disabled = !S.ops.length;
   $('editCount').textContent = S.ops.length ? S.ops.length + (S.ops.length === 1 ? ' edit' : ' edits') : '';
 }
@@ -624,13 +632,6 @@ document.querySelectorAll('[data-f]').forEach(b => b.onclick = () => edit({ t: '
 $('eRev').onclick = () => edit({ t: 'reverse' });
 $('eDel').onclick = () => edit({ t: 'delete' });
 $('eCrop').onclick = () => edit({ t: 'crop' });
-function setView(v) { S.view = v; draw(); updateEdit(); }
-$('zoomSel').onclick = () => {
-  if (!S.sel) return; const len = S.chans[0].length, minSpan = Math.min(1, 64 / len);
-  let [a, b] = S.sel; if (b - a < minSpan) { const m = (a + b) / 2; a = Math.max(0, m - minSpan / 2); b = Math.min(1, a + minSpan); }
-  const pad = (b - a) * 0.04; setView([Math.max(0, a - pad), Math.min(1, b + pad)]);
-};
-$('zoomAll').onclick = () => setView([0, 1]);
 function undo() {
   if (!S.ops.length) { toast('Nothing to undo.'); return; }
   const op = S.ops.pop(); stop(false); S.sel = op.selBefore || null; S.view = [0, 1]; decode();
