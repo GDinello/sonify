@@ -66,7 +66,8 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
   90%{clip-path:inset(35% 0 35% 0);transform:translate(4px,0)}
   92%{clip-path:inset(80% 0 0 0);transform:translate(-5px,0)}
   95%{opacity:0}}
-.filebar select{border:1px solid var(--line);background:var(--panel);border-radius:6px;padding:6px 8px}
+#fmt{border:1px solid var(--line);background:var(--bg);border-radius:6px;padding:6px 8px}
+.exp-h{margin:0 6px 0 0}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .tag{color:var(--muted);margin:0;flex:1 1 260px;min-width:0}
 .filebar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
@@ -79,7 +80,7 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
 .btn:disabled{opacity:.45;cursor:not-allowed}
 
 .work{display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:16px;align-items:start}
-@media (max-width:860px){.work{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:860px){.work{grid-template-columns:minmax(0,1fr)}.view{order:-1}}
 
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:10px;min-width:0}
 .panel h2{margin:0;font-size:15px;font-weight:600}
@@ -99,10 +100,14 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
 .fname{font-family:var(--f-mono);font-size:14px;font-weight:500;overflow-wrap:anywhere;min-width:0}
 .meta{display:flex;flex-wrap:wrap;gap:6px 16px;color:var(--muted);font-size:12.5px;font-variant-numeric:tabular-nums;font-family:var(--f-mono)}
 .stage{position:relative;background:var(--code-bg);box-shadow:inset 0 0 0 1px var(--grid),inset 0 0 40px var(--grid);border:1px solid var(--line);border-radius:8px;overflow:hidden;cursor:pointer;touch-action:none}
-#wave{display:block;width:100%;height:220px}
+.stage{--wh:120px;--sh:96px}
+.stage.tall{--wh:220px;--sh:170px}
+#wave{display:block;width:100%;height:var(--wh)}
+.sizebtn{position:absolute;right:6px;top:6px;z-index:2;font:11px/1.6 var(--f-mono);color:var(--muted);background:color-mix(in srgb,var(--code-bg) 85%,transparent);border:1px solid var(--line);border-radius:4px;padding:0 6px;cursor:pointer}
+.sizebtn:hover{color:var(--ink);border-color:var(--muted)}
 /* the spectrogram is an instrument screen: always a dark ground, in both themes */
 .specwrap{position:relative;border-top:1px solid var(--line);background:#050806}
-#spec{display:block;width:100%;height:170px}
+#spec{display:block;width:100%;height:var(--sh)}
 .specmode{position:absolute;left:6px;top:6px;font:11px/1.6 var(--f-mono);color:#bfe9cc;background:rgba(5,8,6,.75);border:1px solid rgba(62,224,127,.35);border-radius:4px;padding:0 6px;cursor:pointer}
 .specmode:hover{border-color:#3ee07f}
 .stage.painting #spec{cursor:none}
@@ -152,16 +157,6 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
     <button class="btn primary" id="openBtn">Open any file…</button>
     <button class="btn" id="sampleBtn">Sample</button>
     <button class="btn" id="toDbBtn" hidden title="Write the sound back into the file's bytes and open it as a picture in Databender">Send to Databender</button>
-    <label for="fmt" class="sr">Export format</label>
-    <select id="fmt" title="Export format">
-      <option value="wav16" selected>WAV · 16-bit PCM</option>
-      <option value="wav24">WAV · 24-bit PCM</option>
-      <option value="wavf">WAV · 32-bit float</option>
-      <option value="mp3-320">MP3 · 320 kbps</option>
-      <option value="mp3-192">MP3 · 192 kbps</option>
-      <option value="mp3-128">MP3 · 128 kbps</option>
-    </select>
-    <button class="btn hot" id="saveBtn">Export .wav</button>
   </div>
 </header>
 
@@ -210,6 +205,7 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
       <span class="meta"><span id="fsize"></span><span id="ftype"></span></span>
     </div>
     <div class="stage" id="stage" title="Drag to select, click to play from here">
+      <button class="sizebtn" id="sizeBtn" aria-pressed="false" title="Make the waveform and spectrogram taller">expand ↕</button>
       <canvas id="wave" aria-label="Waveform of the imported data. Drag to select a part, click to play from that point."></canvas>
       <div class="specwrap">
         <canvas id="spec" aria-label="Spectrogram: time left to right, frequency bottom to top, brightness shows loudness"></canvas>
@@ -267,6 +263,22 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
         <span class="unit" id="editCount"></span>
       </div>
       <p class="hint">Erase and Boost paint straight onto the spectrogram: each stroke is one edit, and Undo takes it back. Each tool here works on the selection, or on the whole sound when nothing is selected. Delete removes the selection; Crop keeps only the selection. After a stretch the new, longer part stays selected, so you can stack them. Edits survive changes to the import settings: they're replayed on the new reading of the file.</p>
+    </div>
+    <div class="panel" aria-label="Export">
+      <div class="erow">
+        <h2 class="exp-h">Export</h2>
+        <label for="fmt" class="sr">Export format</label>
+        <select id="fmt" title="Export format">
+          <option value="wav16" selected>WAV · 16-bit PCM</option>
+          <option value="wav24">WAV · 24-bit PCM</option>
+          <option value="wavf">WAV · 32-bit float</option>
+          <option value="mp3-320">MP3 · 320 kbps</option>
+          <option value="mp3-192">MP3 · 192 kbps</option>
+          <option value="mp3-128">MP3 · 128 kbps</option>
+        </select>
+        <button class="btn hot" id="saveBtn">Export .wav</button>
+      </div>
+      <p class="hint" id="expHint">Saves the sound as it is now, with your edits and the gain.</p>
     </div>
     <div class="stats">
       <div class="stat"><span>Duration</span><b id="sDur">—</b></div>
@@ -491,10 +503,12 @@ function buildSpec() {
   const dpr = window.devicePixelRatio || 1;
   ictx.font = (10 * dpr) + 'px "IBM Plex Mono", ui-monospace, monospace'; ictx.textAlign = 'right'; ictx.textBaseline = 'middle';
   const marks = specLog ? [50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000] : [0.25, 0.5, 0.75].map(k => Math.round(nyq * k / 100) * 100);
-  for (const f of marks) {
+  let lastY = -1e9;
+  for (const f of [...marks].reverse()) {
     if (f >= nyq * 0.97 || f < fmin) continue;
     const u = specLog ? Math.log(f / fmin) / Math.log(nyq / fmin) : f / nyq, y = Math.round((1 - u) * H);
-    if (y < 10 * dpr || y > H - 6 * dpr) continue;
+    if (y < 20 * dpr || y > H - 6 * dpr || Math.abs(y - lastY) < 13 * dpr) continue;
+    lastY = y;
     ictx.fillStyle = 'rgba(191,233,204,.28)'; ictx.fillRect(W - 34 * dpr, y, 6 * dpr, Math.max(1, dpr));
     const lab = f >= 1000 ? (f / 1000) + 'k' : String(f), tw = ictx.measureText(lab).width;
     ictx.fillStyle = 'rgba(5,8,6,.7)'; ictx.fillRect(W - tw - 7 * dpr, y - 6 * dpr, tw + 6 * dpr, 12 * dpr);
@@ -1132,6 +1146,14 @@ function logoLevel() {
 function logoQuiet() { lvl = 0; logos.forEach(([el]) => { el.style.setProperty('--amp', 0); el.style.translate = ''; }); $('brand').classList.remove('loud'); restore(); }
 
 addEventListener('resize', draw);
+function setTall(on) {
+  $('stage').classList.toggle('tall', on); $('sizeBtn').setAttribute('aria-pressed', on);
+  $('sizeBtn').textContent = on ? 'compact ↕' : 'expand ↕'; $('sizeBtn').title = on ? 'Make the waveform and spectrogram shorter' : 'Make the waveform and spectrogram taller';
+  draw();
+}
+$('sizeBtn').addEventListener('pointerdown', e => e.stopPropagation());
+$('sizeBtn').onclick = e => { e.stopPropagation(); const on = !$('stage').classList.contains('tall'); setTall(on); try { localStorage.setItem('sonify-tall', on ? '1' : '0'); } catch (err) {} };
+try { if (localStorage.getItem('sonify-tall') === '1') setTall(true); } catch (err) {}
 try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw); } catch (e) {}
 new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 receiveHandoff().then(ok => { if (!ok) makeSample(); });
