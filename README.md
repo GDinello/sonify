@@ -7,7 +7,8 @@ Open any file in the browser and hear its raw bytes as sound, like Audacity's
   either byte order, mono or stereo, from any start offset and at any sample rate
   (48 kHz by default).
 - Safe levels by default: peak normalized to 0.25 (−12 dB), loudness capped at
-  −24 dB RMS, volume at half. Also DC offset removal, short fades, and an option
+  −24 dB RMS. A gain slider (−36 to +12 dB) then changes the sound itself:
+  the waveform redraws live, clipping shows in red, and exports include it. Also DC offset removal, short fades, and an option
   that silences absurd float values, so random data stays at a sane level.
 - Drag on the waveform to select. Stretch the selection ×2, ×4 or ×10 (or shrink it)
   in tape, granular or stutter mode; reverse, delete or crop to it.
