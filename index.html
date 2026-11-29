@@ -450,16 +450,36 @@ function updateTime() {
   const len = S.chans[0]?.length || 0;
   $('time').textContent = fmtTime(playPos()) + ' / ' + fmtTime(len / (S.rate || 48000));
 }
+/* iPhone silent switch: Safari treats Web Audio like a game sound and mutes it.
+   Asking for a "playback" audio session (iOS 17+) or playing a silent <audio> element alongside
+   (older iOS) makes it behave like a music player, which plays even in silent mode. */
+let keepAlive = null;
+function unmuteIOS() {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+  try {
+    if (!keepAlive) {
+      const n = 4800, buf = new ArrayBuffer(44 + n * 2), dv = new DataView(buf), w4 = (o, t) => { for (let i = 0; i < 4; i++) dv.setUint8(o + i, t.charCodeAt(i)); };
+      w4(0, 'RIFF'); dv.setUint32(4, 36 + n * 2, true); w4(8, 'WAVE'); w4(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true);
+      dv.setUint16(22, 1, true); dv.setUint32(24, 48000, true); dv.setUint32(28, 96000, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+      w4(36, 'data'); dv.setUint32(40, n * 2, true);
+      keepAlive = new Audio(URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })));
+      keepAlive.loop = true; keepAlive.setAttribute('playsinline', ''); keepAlive.preload = 'auto';
+    }
+    const pr = keepAlive.play(); if (pr && pr.catch) pr.catch(() => {});
+  } catch (e) {}
+}
 function stop(keep) {
   if (P.src) { const p = playPos(); P.src.onended = null; try { P.src.stop(); } catch (e) {} P.src.disconnect(); P.src = null; P.paused = keep ? p : 0; }
   else if (!keep) P.paused = 0;
   P.region = null;
   cancelAnimationFrame(P.raf); $('playBtn').textContent = 'Play'; drawFrame(); updateTime(); logoQuiet();
+  if (keepAlive && !keep) keepAlive.pause();
 }
 function play(from, region) {
   if (!S.chans.length) { toast('Open a file first.'); return; }
   stop(true);
   try {
+    unmuteIOS();
     if (!P.ctx) { P.ctx = new (window.AudioContext || window.webkitAudioContext)(); P.gainNode = P.ctx.createGain(); const sh = P.ctx.createWaveShaper(); sh.curve = new Float32Array([-1, 0, 1]); P.gainNode.connect(sh); sh.connect(P.ctx.destination); }
     if (P.ctx.state === 'suspended') P.ctx.resume();
     const len = S.chans[0].length;
