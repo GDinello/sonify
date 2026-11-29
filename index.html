@@ -841,12 +841,27 @@ $('toDbBtn').onclick = async () => {
   if (!S.chans.length) { toast('Open a file first.'); return; }
   const w = window.open('', '_blank'); // opened now, while the click still counts, then pointed at Databender
   try {
-    const bytes = encodeBack();
-    await HANDOFF.put('to-databender', { bytes, name: S.name.replace(/^sample:.*/, 'sample').replace(/\.[^.]+$/, '') + '-sonified', at: Date.now() });
+    let bytes = encodeBack(), note = '';
+    if (!isPicture(bytes)) { bytes = bytesAsBmp(bytes); note = 'This file wasn’t a picture, so its bytes are laid out as pixels: every 3 bytes make one pixel, row by row.'; }
+    await HANDOFF.put('to-databender', { bytes, note, name: S.name.replace(/^sample:.*/, 'sample').replace(/\.[^.]+$/, '') + '-sonified' + (note ? '-pixels' : ''), at: Date.now() });
     const url = new URL('../databender/?handoff=1', location.href).href;
     if (w) w.location.href = url; else location.href = url;
   } catch (e) { if (w) w.close(); toast('Couldn’t hand the file over: ' + (e.message || e)); }
 };
+// picture formats Databender can draw; anything else is wrapped as raw pixels
+function isPicture(u) {
+  const m = (...b) => b.every((v, i) => u[i] === v);
+  return m(0xFF, 0xD8) || m(0x89, 0x50, 0x4E, 0x47) || m(0x47, 0x49, 0x46) || m(0x42, 0x4D) || (m(0x52, 0x49, 0x46, 0x46) && u[8] === 0x57 && u[9] === 0x45);
+}
+function bytesAsBmp(data) { // 24-bit BMP whose pixels are the bytes themselves, about 4:3
+  const px = Math.max(1, Math.ceil(data.length / 3)), w = Math.max(16, Math.min(2048, Math.round(Math.sqrt(px * 4 / 3)))), h = Math.ceil(px / w);
+  const row = (w * 3 + 3) & ~3, size = 54 + row * h, out = new Uint8Array(size), dv = new DataView(out.buffer);
+  out[0] = 0x42; out[1] = 0x4D; dv.setUint32(2, size, true); dv.setUint32(10, 54, true);
+  dv.setUint32(14, 40, true); dv.setInt32(18, w, true); dv.setInt32(22, -h, true); dv.setUint16(26, 1, true); dv.setUint16(28, 24, true);
+  dv.setUint32(34, row * h, true); dv.setInt32(38, 2835, true); dv.setInt32(42, 2835, true);
+  for (let y = 0; y < h; y++) { const src = y * w * 3; out.set(data.subarray(src, Math.min(data.length, src + w * 3)), 54 + y * row); }
+  return out;
+}
 async function receiveHandoff() {
   if (!CAN_HANDOFF || !new URLSearchParams(location.search).has('handoff')) return false;
   try { history.replaceState(null, '', location.pathname); } catch (e) {}
