@@ -15,6 +15,13 @@ Open any file in the browser and hear its raw bytes as sound, like Audacity's
   Edits are replayed when you change the import settings.
 - A spectrogram under the waveform (log or linear frequency scale) that follows
   every edit; you can select and seek on it too.
+- Paint on the spectrogram: **Erase** removes the frequencies under the brush, **Boost**
+  makes them up to 12 dB louder. Each stroke is one undoable edit.
+- **Send to Databender** (on the GitHub Pages site): writes the sound back into the file's
+  bytes in the same encoding and opens the result as a picture in
+  [Databender](https://gdinello.github.io/databender/). Databender's **Send to Sonify** does the
+  opposite, so a picture can go out as raw pixels, get stretched, reversed or spectrally
+  painted as sound, and come back glitched.
 - Export as WAV (16-bit, 24-bit, 32-bit float) or MP3 (320, 192, 128 kbps).
 
 ## Running it

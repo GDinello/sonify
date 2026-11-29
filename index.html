@@ -105,6 +105,15 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
 #spec{display:block;width:100%;height:170px}
 .specmode{position:absolute;left:6px;top:6px;font:11px/1.6 var(--f-mono);color:#bfe9cc;background:rgba(5,8,6,.75);border:1px solid rgba(62,224,127,.35);border-radius:4px;padding:0 6px;cursor:pointer}
 .specmode:hover{border-color:#3ee07f}
+.stage.painting #spec{cursor:none}
+.specbar{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}
+.specbar .lbl{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.06em}
+.specbar label{display:flex;gap:6px;align-items:center;color:var(--muted);font-size:13px}
+.specbar input[type=range]{width:100px;accent-color:var(--acc)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.seg button{border:0;border-right:1px solid var(--line);background:var(--panel);padding:5px 11px;cursor:pointer}
+.seg button:last-child{border-right:0}
+.seg button[aria-pressed="true"]{background:var(--ink);color:var(--bg)}
 .statusrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
 .transport{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .transport label{display:flex;gap:6px;align-items:center;color:var(--muted);font-size:13px}
@@ -142,6 +151,7 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
     <input type="file" id="fileIn" hidden>
     <button class="btn primary" id="openBtn">Open any file…</button>
     <button class="btn" id="sampleBtn">Sample</button>
+    <button class="btn" id="toDbBtn" hidden title="Write the sound back into the file's bytes and open it as a picture in Databender">Send to Databender</button>
     <label for="fmt" class="sr">Export format</label>
     <select id="fmt" title="Export format">
       <option value="wav16" selected>WAV · 16-bit PCM</option>
@@ -206,6 +216,16 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
         <button class="specmode" id="specMode" title="Switch the frequency scale">log scale</button>
       </div>
     </div>
+    <div class="specbar" role="toolbar" aria-label="Spectrogram brush">
+      <span class="lbl">Spectrogram</span>
+      <div class="seg">
+        <button id="tSelect" data-tool="select" aria-pressed="true" title="Drag to select, click to play">Select</button>
+        <button id="tErase" data-tool="erase" aria-pressed="false" title="Paint on the spectrogram to remove those frequencies">Erase</button>
+        <button id="tBoost" data-tool="boost" aria-pressed="false" title="Paint on the spectrogram to make those frequencies louder (up to +12 dB)">Boost</button>
+      </div>
+      <label for="bSize">brush <input type="range" id="bSize" min="4" max="60" value="16"></label>
+      <label for="bAmt">strength <input type="range" id="bAmt" min="10" max="100" value="100"></label>
+    </div>
     <div class="statusrow">
       <div class="transport">
         <button class="btn primary" id="playBtn">Play</button>
@@ -246,7 +266,7 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
         <button class="btn" id="eClear">Clear all edits</button>
         <span class="unit" id="editCount"></span>
       </div>
-      <p class="hint">Each tool works on the selection, or on the whole sound when nothing is selected. Delete removes the selection; Crop keeps only the selection. After a stretch the new, longer part stays selected, so you can stack them. Edits survive changes to the import settings: they're replayed on the new reading of the file.</p>
+      <p class="hint">Erase and Boost paint straight onto the spectrogram: each stroke is one edit, and Undo takes it back. Each tool here works on the selection, or on the whole sound when nothing is selected. Delete removes the selection; Crop keeps only the selection. After a stretch the new, longer part stays selected, so you can stack them. Edits survive changes to the import settings: they're replayed on the new reading of the file.</p>
     </div>
     <div class="stats">
       <div class="stat"><span>Duration</span><b id="sDur">—</b></div>
@@ -345,10 +365,11 @@ function decode() {
     }
   }
   // remove DC offset
-  if ($('dc').checked) for (const ch of chans) {
+  const dcm = chans.map(() => 0);
+  if ($('dc').checked) chans.forEach((ch, c) => {
     let sum = 0; for (let i = 0; i < ch.length; i++) sum += ch[i];
-    const m = sum / ch.length; if (Number.isFinite(m)) for (let i = 0; i < ch.length; i++) ch[i] -= m;
-  }
+    const m = sum / ch.length; if (Number.isFinite(m)) { dcm[c] = m; for (let i = 0; i < ch.length; i++) ch[i] -= m; }
+  });
   let peak = 0;
   for (const ch of chans) for (let i = 0; i < ch.length; i++) { const a = Math.abs(ch[i]); if (a > peak) peak = a; }
   let gain = 1;
@@ -368,6 +389,7 @@ function decode() {
     for (const ch of chans) for (let i = 0; i < n; i++) { const k = i / n; ch[i] *= k; ch[frames - 1 - i] *= k; }
   }
   S.chans = chans; S.rate = getRate(); S.peak = peak; S.gain = gain;
+  S.imp = { off, frames, enc, le, nch, bps, dcm };
   for (const op of S.ops) applyOp(op);
   setStatus('ok', capped ? 'Cut to the first 10 minutes' : 'Ready');
   if (capped) toast('That is a long sound. Import kept the first 10 minutes of samples; raise the start offset to hear later parts.');
@@ -400,10 +422,11 @@ function draw() {
 /* ---------- spectrogram: short FFTs across the sound, drawn once into an offscreen image ---------- */
 const sc = $('spec'), sg = sc.getContext('2d'), specImg = document.createElement('canvas');
 let specKey = '', specT = 0, specLog = true;
-function fftMag(re, im, N) { // in-place radix-2 FFT, then magnitudes into re
+function fftMag(re, im, N) { fft(re, im, N, false); for (let k = 0; k <= N / 2; k++) re[k] = Math.hypot(re[k], im[k]); }
+function fft(re, im, N, inv) { // in-place radix-2 FFT (inverse is scaled by 1/N)
   for (let i = 1, j = 0; i < N; i++) { let bit = N >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit; if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
   for (let len = 2; len <= N; len <<= 1) {
-    const ang = -2 * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang), h = len >> 1;
+    const ang = (inv ? 2 : -2) * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang), h = len >> 1;
     for (let i = 0; i < N; i += len) {
       let cr = 1, ci = 0;
       for (let k = 0; k < h; k++) {
@@ -413,7 +436,7 @@ function fftMag(re, im, N) { // in-place radix-2 FFT, then magnitudes into re
       }
     }
   }
-  for (let k = 0; k <= N / 2; k++) re[k] = Math.hypot(re[k], im[k]);
+  if (inv) for (let i = 0; i < N; i++) { re[i] /= N; im[i] /= N; }
 }
 // dark → green → yellow-white, like phosphor
 const PAL = new Uint8Array(256 * 3);
@@ -482,6 +505,87 @@ function buildSpec() {
   specKey = [W, H, len, specLog].join('|'); specImg._src = S.chans[0];
   drawSpecFrame();
 }
+/* spectral brush: each stroke is stored as points in (time fraction, height on the scale it was drawn in),
+   so it replays on any re-import. It's applied with a short-time FFT: only frames under the brush are
+   touched, and the change is added back with overlap-add, so everything else stays bit-identical. */
+const SP = { tool: 'select', stroke: null, hover: null };
+function specU(fn, op) { return op.log ? Math.log(Math.max(fn, op.fminR) / op.fminR) / Math.log(1 / op.fminR) : fn; }
+function applySpectral(op) {
+  const len = S.chans[0]?.length || 0; if (len < 64) return;
+  const N = 1024, half = N / 2, hop = N / 4, win = new Float32Array(N);
+  for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
+  const uK = new Float32Array(half + 1); for (let k = 0; k <= half; k++) uK[k] = specU(k / half, op);
+  const pts = op.pts, rt = op.rt, ru = op.ru, amt = op.amt, boost = op.mode === 'boost', G = 4;
+  let t0 = 1, t1 = 0; for (const p of pts) { t0 = Math.min(t0, p[0] - rt); t1 = Math.max(t1, p[0] + rt); }
+  const s0 = Math.floor((Math.max(0, t0) * len - N) / hop) * hop, s1 = Math.min(len, Math.ceil(t1 * len + N));
+  const m = new Float32Array(half + 1), re = new Float32Array(N), im = new Float32Array(N);
+  S.chans.forEach(ch => {
+    const acc = new Float32Array(len);
+    for (let st = s0; st < s1; st += hop) {
+      const tf = (st + half) / len; let any = false; m.fill(1);
+      for (const p of pts) {
+        const dt = (tf - p[0]) / rt; if (dt <= -1 || dt >= 1) continue;
+        for (let k = 0; k <= half; k++) {
+          const du = (uK[k] - p[1]) / ru, d2 = dt * dt + du * du; if (d2 >= 1) continue;
+          const w = 0.5 + 0.5 * Math.cos(Math.PI * Math.sqrt(d2)) * 1; // soft edge
+          if (boost) { const v = 1 + (G - 1) * amt * w; if (v > m[k]) m[k] = v; } else { const v = 1 - amt * w; if (v < m[k]) m[k] = v; }
+          any = true;
+        }
+      }
+      if (!any) continue;
+      for (let i = 0; i < N; i++) { const j = st + i; re[i] = j >= 0 && j < len ? ch[j] * win[i] : 0; im[i] = 0; }
+      fft(re, im, N, false);
+      for (let k = 0; k <= half; k++) { const f = m[k] - 1; re[k] *= f; im[k] *= f; if (k > 0 && k < half) { re[N - k] *= f; im[N - k] *= f; } }
+      fft(re, im, N, true);
+      for (let i = 0; i < N; i++) { const j = st + i; if (j >= 0 && j < len) acc[j] += re[i] * win[i] / 1.5; }
+    }
+    for (let i = 0; i < len; i++) if (acc[i]) { const v = ch[i] + acc[i]; ch[i] = v > 1 ? 1 : v < -1 ? -1 : v; }
+  });
+}
+function setTool(t) {
+  SP.tool = t; ['select', 'erase', 'boost'].forEach(n => $('t' + n[0].toUpperCase() + n.slice(1)).setAttribute('aria-pressed', n === t));
+  $('stage').classList.toggle('painting', t !== 'select'); SP.hover = null; drawSpecFrame();
+}
+document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool));
+function specPt(e) {
+  const r = sc.getBoundingClientRect(), x = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+  return { x, y, r };
+}
+sc.addEventListener('pointerdown', e => {
+  if (SP.tool === 'select' || !S.chans.length || e.button > 0) return;
+  e.stopPropagation(); e.preventDefault(); sc.setPointerCapture(e.pointerId);
+  const { x, y, r } = specPt(e), rad = +$('bSize').value;
+  const nyq = S.rate / 2;
+  SP.stroke = { mode: SP.tool, amt: +$('bAmt').value / 100, log: specLog, fminR: Math.min(0.5, 20 / nyq),
+    rt: rad / r.width * (S.view[1] - S.view[0]), ru: rad / r.height, pts: [], px: [] };
+  addStrokePt(x, y);
+});
+function addStrokePt(x, y) {
+  const st = SP.stroke, last = st.px[st.px.length - 1];
+  if (last && Math.hypot((x - last[0]) * sc.clientWidth, (y - last[1]) * sc.clientHeight) < 3) return;
+  st.px.push([x, y]); st.pts.push([S.view[0] + x * (S.view[1] - S.view[0]), 1 - y]); drawSpecFrame();
+}
+sc.addEventListener('pointermove', e => {
+  if (SP.tool === 'select') return;
+  const { x, y } = specPt(e); SP.hover = [x, y];
+  if (SP.stroke) addStrokePt(x, y); else drawSpecFrame();
+});
+sc.addEventListener('pointerleave', () => { SP.hover = null; if (!SP.stroke) drawSpecFrame(); });
+const endStroke = () => {
+  const st = SP.stroke; if (!st) return; SP.stroke = null;
+  if (!st.pts.length) return;
+  const op = { t: 'spectral', mode: st.mode, amt: st.amt, log: st.log, fminR: st.fminR, rt: st.rt, ru: st.ru, pts: st.pts };
+  const wasPlaying = !!P.src, at = playPos(), region = P.region;
+  stop(true); setStatus('busy', 'Painting');
+  setTimeout(() => {
+    op.selBefore = S.sel; S.ops.push(op); applySpectral(op);
+    peaks = null; updateStats(); draw(); updateEdit(); setStatus('ok', 'Ready');
+    if (wasPlaying) play(at, region);
+  }, 0);
+};
+sc.addEventListener('pointerup', endStroke);
+sc.addEventListener('pointercancel', () => { SP.stroke = null; drawSpecFrame(); });
+
 function drawSpecFrame() {
   const W = sc.width, H = sc.height, dpr = window.devicePixelRatio || 1;
   sg.fillStyle = '#050806'; sg.fillRect(0, 0, W, H);
@@ -495,6 +599,14 @@ function drawSpecFrame() {
   }
   const len = S.chans[0].length, pos = playPos();
   if (pos > 0 || P.src) { const x = Math.round(vx(pos * S.rate / len)); sg.fillStyle = '#ffffff'; sg.fillRect(x - dpr, 0, 2 * dpr, H); }
+  if (SP.tool !== 'select') {
+    const rad = +$('bSize').value * dpr, boost = SP.tool === 'boost';
+    if (SP.stroke) {
+      sg.fillStyle = boost ? 'rgba(255,250,200,.30)' : 'rgba(0,0,0,.55)';
+      for (const [x, y] of SP.stroke.px) { sg.beginPath(); sg.arc(x * W, y * H, rad, 0, Math.PI * 2); sg.fill(); }
+    }
+    if (SP.hover) { sg.strokeStyle = boost ? '#fff6b0' : '#3ee07f'; sg.lineWidth = 1.5 * dpr; sg.beginPath(); sg.arc(SP.hover[0] * W, SP.hover[1] * H, rad, 0, Math.PI * 2); sg.stroke(); }
+  }
 }
 $('specMode').addEventListener('pointerdown', e => e.stopPropagation());
 $('specMode').onclick = e => { e.stopPropagation(); specLog = !specLog; $('specMode').textContent = specLog ? 'log scale' : 'linear scale'; scheduleSpec(); };
@@ -668,6 +780,69 @@ $('target').addEventListener('input', () => {
 document.querySelectorAll('[data-rate]').forEach(b => b.onclick = () => { $('rate').value = b.dataset.rate; changed(); });
 
 /* ---------- opening files ---------- */
+/* inverse of decode(): the current samples, back to bytes in the same encoding, written over the bytes they
+   came from. The file keeps its length, so a picture keeps its size: a longer sound is cut off at the end,
+   a shorter one leaves the original bytes after it. */
+function nearestCode(table) {
+  const idx = [...table.keys()].sort((a, b) => table[a] - table[b]), vals = idx.map(i => table[i]);
+  return v => { let lo = 0, hi = vals.length - 1; while (lo < hi) { const mid = (lo + hi) >> 1; if (vals[mid] < v) lo = mid + 1; else hi = mid; }
+    if (lo > 0 && Math.abs(vals[lo - 1] - v) <= Math.abs(vals[lo] - v)) lo--; return idx[lo]; };
+}
+let toUlaw = null, toAlaw = null;
+function encodeBack() {
+  const I = S.imp, out = S.bytes.slice(), dv = new DataView(out.buffer), le = I.le, G = UG() / (S.gain || 1);
+  const n = Math.min(S.chans[0].length, I.frames);
+  if (I.enc === 'ulaw' && !toUlaw) toUlaw = nearestCode(ULAW);
+  if (I.enc === 'alaw' && !toAlaw) toAlaw = nearestCode(ALAW);
+  const cl = (v, lo, hi) => v < lo ? lo : v > hi ? hi : v;
+  let p = I.off;
+  for (let i = 0; i < n; i++) for (let c = 0; c < I.nch; c++) {
+    const x = S.chans[c][i] * G + I.dcm[c];
+    switch (I.enc) {
+      case 'u8': out[p] = cl(Math.round(x * 128 + 128), 0, 255); break;
+      case 's8': out[p] = cl(Math.round(x * 128), -128, 127) & 255; break;
+      case 's16': dv.setInt16(p, cl(Math.round(x * 32768), -32768, 32767), le); break;
+      case 's24': { const v = cl(Math.round(x * 8388608), -8388608, 8388607); const b = [v & 255, (v >> 8) & 255, (v >> 16) & 255]; if (!le) b.reverse(); out[p] = b[0]; out[p + 1] = b[1]; out[p + 2] = b[2]; break; }
+      case 's32': dv.setInt32(p, cl(Math.round(x * 2147483648), -2147483648, 2147483647), le); break;
+      case 'f32': dv.setFloat32(p, x, le); break;
+      case 'f64': dv.setFloat64(p, x, le); break;
+      case 'ulaw': out[p] = toUlaw(cl(x, -1, 1)); break;
+      case 'alaw': out[p] = toAlaw(cl(x, -1, 1)); break;
+    }
+    p += I.bps;
+  }
+  return out;
+}
+
+/* ---------- handing files to Databender and back (same website only: both pages share this browser storage) ---------- */
+const HANDOFF = {
+  open: () => new Promise((ok, no) => { const r = indexedDB.open('databend-handoff', 1); r.onupgradeneeded = () => r.result.createObjectStore('h'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }),
+  async put(key, val) { const db = await this.open(); await new Promise((ok, no) => { const tx = db.transaction('h', 'readwrite'); tx.objectStore('h').put(val, key); tx.oncomplete = ok; tx.onerror = () => no(tx.error); }); db.close(); },
+  async take(key) { const db = await this.open(); const v = await new Promise((ok, no) => { const tx = db.transaction('h', 'readwrite'), st = tx.objectStore('h'), g = st.get(key); g.onsuccess = () => st.delete(key); tx.oncomplete = () => ok(g.result); tx.onerror = () => no(tx.error); }); db.close(); return v; },
+};
+const CAN_HANDOFF = !window.claude && /^https?:$/.test(location.protocol) && 'indexedDB' in window;
+if (CAN_HANDOFF) $('toDbBtn').hidden = false;
+$('toDbBtn').onclick = async () => {
+  if (!S.chans.length) { toast('Open a file first.'); return; }
+  const w = window.open('', '_blank'); // opened now, while the click still counts, then pointed at Databender
+  try {
+    const bytes = encodeBack();
+    await HANDOFF.put('to-databender', { bytes, name: S.name.replace(/^sample:.*/, 'sample').replace(/\.[^.]+$/, '') + '-sonified', at: Date.now() });
+    const url = new URL('../databender/?handoff=1', location.href).href;
+    if (w) w.location.href = url; else location.href = url;
+  } catch (e) { if (w) w.close(); toast('Couldn’t hand the file over: ' + (e.message || e)); }
+};
+async function receiveHandoff() {
+  if (!CAN_HANDOFF || !new URLSearchParams(location.search).has('handoff')) return false;
+  try { history.replaceState(null, '', location.pathname); } catch (e) {}
+  let h = null; try { h = await HANDOFF.take('to-sonify'); } catch (e) {}
+  if (!h || !h.bytes) { toast('Nothing was waiting to be opened. Send it again from Databender.'); return false; }
+  $('enc').value = 'u8'; $('chans').value = '1'; $('amount').value = 100; $('offset').value = h.offset || 0;
+  load(h.bytes instanceof Uint8Array ? h.bytes : new Uint8Array(h.bytes), h.name || 'from databender');
+  toast(h.kind === 'bmp' ? 'Opened the picture’s raw pixels from Databender, skipping its ' + (h.offset || 0) + '-byte header. Edit, then Send to Databender.' : 'Opened the file from Databender. Its header is skipped.');
+  return true;
+}
+
 function load(u8, name) {
   stop(false);
   S.bytes = u8; S.name = name; S.ops = []; S.sel = null; S.view = [0, 1];
@@ -730,6 +905,7 @@ function stretchSeg(seg, f, mode) {
   return out;
 }
 function applyOp(op) {
+  if (op.t === 'spectral') { applySpectral(op); return S.sel; }
   const len = S.chans[0]?.length || 0; if (!len) return null;
   const a = Math.round(op.a * len), b = Math.max(a, Math.round(op.b * len));
   let newLen = 0;
@@ -957,7 +1133,7 @@ function logoQuiet() { lvl = 0; logos.forEach(([el]) => { el.style.setProperty('
 addEventListener('resize', draw);
 try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw); } catch (e) {}
 new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-makeSample();
+receiveHandoff().then(ok => { if (!ok) makeSample(); });
 })();
 </script>
 
