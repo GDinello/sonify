@@ -541,6 +541,7 @@ function applySpectral(op) {
     }
     for (let i = 0; i < len; i++) if (acc[i]) { const v = ch[i] + acc[i]; ch[i] = v > 1 ? 1 : v < -1 ? -1 : v; }
   });
+  specImg._src = null; // the samples changed in place, so the spectrogram must be rebuilt
 }
 function setTool(t) {
   SP.tool = t; ['select', 'erase', 'boost'].forEach(n => $('t' + n[0].toUpperCase() + n.slice(1)).setAttribute('aria-pressed', n === t));
