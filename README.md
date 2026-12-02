@@ -20,6 +20,10 @@ Open any file in the browser and hear its raw bytes as sound, like Audacity's
   Edits are replayed when you change the import settings.
 - A spectrogram under the waveform (log or linear frequency scale) that follows
   every edit; you can select and seek on it too.
+- **Extend**: generates new material from the selection (or the whole sound) and adds it right
+  after. It cuts the source into pieces (on its beat when it has a steady pulse, short grains
+  otherwise) and strings them into a new sequence, following the original order or jumping to
+  similar-sounding pieces; higher variation remixes more freely and adds small glitches.
 - Paint on the spectrogram: **Erase** removes the frequencies under the brush, **Boost**
   makes them up to 12 dB louder. Each stroke is one undoable edit.
 - **Send to Databender** (on the GitHub Pages site): writes the sound back into the file's

@@ -287,6 +287,12 @@ details.panel>summary:hover h2{color:var(--acc)}
         <span class="lbl">Shrink</span>
         <button class="btn x" data-f="0.5">÷2</button><button class="btn x" data-f="0.25">÷4</button><button class="btn x" data-f="0.1">÷10</button>
       </div>
+      <div class="erow" role="group" aria-label="Extend">
+        <span class="lbl">Extend</span>
+        <label for="xAmt">add <select id="xAmt"><option value="0.5">half as much again</option><option value="1" selected>as much again</option><option value="2">twice as much</option><option value="4">four times as much</option></select></label>
+        <label for="xVar">variation <select id="xVar"><option value="low">low</option><option value="mid" selected>medium</option><option value="high">high</option></select></label>
+        <button class="btn" id="eExt" title="Generate new material from the selection (or the whole sound) and add it right after">Extend</button>
+      </div>
       <div class="erow">
         <button class="btn" id="eRev">Reverse</button>
         <button class="btn" id="eDel" title="Remove the selection (Delete key)">Delete</button>
@@ -296,7 +302,7 @@ details.panel>summary:hover h2{color:var(--acc)}
         <button class="btn" id="eClear">Clear all edits</button>
         <span class="unit" id="editCount"></span>
       </div>
-      <p class="hint">Erase and Boost paint straight onto the spectrogram: each stroke is one edit, and Undo takes it back. Each tool here works on the selection, or on the whole sound when nothing is selected. Delete removes the selection; Crop keeps only the selection. After a stretch the new, longer part stays selected, so you can stack them. Edits survive changes to the import settings: they're replayed on the new reading of the file.</p>
+      <p class="hint">Extend cuts the selection (or the whole sound) into pieces, on its beat when it has one, and strings them into a new sequence placed right after it; each press makes a different take. Erase and Boost paint straight onto the spectrogram: each stroke is one edit, and Undo takes it back. Each tool here works on the selection, or on the whole sound when nothing is selected. Delete removes the selection; Crop keeps only the selection. After a stretch the new, longer part stays selected, so you can stack them. Edits survive changes to the import settings: they're replayed on the new reading of the file.</p>
       </div>
     </details>
     <details class="panel fold" id="pExp" open>
@@ -1108,10 +1114,59 @@ function stretchSeg(seg, f, mode) {
   for (let i = 0; i < n; i++) { const x = i / f, a = Math.floor(x), t = x - a; out[i] = (seg[Math.min(len - 1, a)] || 0) * (1 - t) + (seg[Math.min(len - 1, a + 1)] || 0) * t; }
   return out;
 }
+/* Extend: concatenative continuation. The source is cut into units (beat-sized when the material has a steady
+   pulse, short grains otherwise); a seeded walk strings units together, mostly following the original order
+   or jumping to a unit that sounds alike (loudness and brightness), with a few small glitches on high variation. */
+function extendMaterial(src, op) {
+  const R = rng(op.seed), SR = S.rate, L = src[0].length, mono = new Float32Array(L);
+  src.forEach(ch => { for (let i = 0; i < L; i++) mono[i] += ch[i] / src.length; });
+  // pulse detection: autocorrelation of the onset envelope
+  const hop = 256, nE = Math.floor(L / hop), en = new Float32Array(nE), on = new Float32Array(nE);
+  for (let k = 0; k < nE; k++) { let e = 0; for (let i = 0; i < hop; i++) { const v = mono[k * hop + i]; e += v * v; } en[k] = Math.log(1e-6 + e / hop); }
+  for (let k = 1; k < nE; k++) on[k] = Math.max(0, en[k] - en[k - 1]);
+  let best = 0, bestLag = 0; const lo = Math.round(0.12 * SR / hop), hi = Math.min(Math.round(1.2 * SR / hop), Math.floor(nE / 2));
+  let z = 0; for (let k = 0; k < nE; k++) z += on[k] * on[k];
+  for (let lag = lo; lag <= hi && z > 0; lag++) { let c = 0; for (let k = 0; k + lag < nE; k++) c += on[k] * on[k + lag]; c /= z; if (c > best) { best = c; bestLag = lag; } }
+  const rhythmic = best > 0.3;
+  let unit = rhythmic ? bestLag * hop : Math.round(0.15 * SR);
+  while (unit > 0.5 * SR) unit = Math.round(unit / 2);
+  if (L / unit < 3) unit = Math.max(64, Math.floor(L / 4));
+  const n = Math.max(1, Math.floor(L / unit)), cf = Math.min(unit >> 2, Math.round((rhythmic ? 0.003 : 0.012) * SR));
+  // features per unit: loudness and brightness (zero crossings) at the start and the end
+  const feat = (s0, s1) => { let e = 0, zc = 0; for (let i = s0 + 1; i < s1; i++) { e += mono[i] * mono[i]; if ((mono[i] >= 0) !== (mono[i - 1] >= 0)) zc++; } const m = Math.max(1, s1 - s0); return [Math.sqrt(e / m) * 4, zc / m * 4]; };
+  const q = Math.max(16, unit >> 3), F = Array.from({ length: n }, (_, k) => ({ start: feat(k * unit, k * unit + q), end: feat((k + 1) * unit - q, (k + 1) * unit) }));
+  const pFollow = { low: 0.65, mid: 0.4, high: 0.12 }[op.vr], pMut = { low: 0.03, mid: 0.1, high: 0.28 }[op.vr];
+  const target = Math.round(L * op.amt), out = src.map(() => new Float32Array(target + unit + cf));
+  let cur = n - 1, at = 0;
+  while (at < target) {
+    let next;
+    if (R() < pFollow) next = (cur + 1) % n;
+    else { const e = F[cur].end, cand = []; for (let k = 0; k < n; k++) if (k !== cur) { const f = F[k].start; cand.push([(f[0] - e[0]) ** 2 + (f[1] - e[1]) ** 2, k]); } cand.sort((x, y) => x[0] - y[0]); next = cand.length ? cand[Math.floor(R() * Math.min(4, cand.length))][1] : cur; }
+    const mut = R() < pMut ? ['reverse', 'stutter', 'crush', 'gap'][Math.floor(R() * 4)] : '', hold = 2 + Math.floor(R() * 5);
+    src.forEach((ch, c) => {
+      const o = out[c], base = next * unit; let held = 0;
+      for (let i = 0; i < unit + cf && at + i < o.length; i++) {
+        let j = mut === 'reverse' ? unit - 1 - Math.min(i, unit - 1) : mut === 'stutter' ? i % (unit >> 1 || 1) : i;
+        let v = ch[Math.min(L - 1, base + j)] || 0;
+        if (mut === 'crush') { if (i % hold === 0) held = v; v = held; }
+        if (mut === 'gap' && i > unit >> 1) v = 0;
+        const fadeIn = at > 0 && i < cf ? i / cf : 1, fadeOut = i >= unit ? 1 - (i - unit) / cf : 1;
+        o[at + i] += v * fadeIn * fadeOut;
+      }
+    });
+    at += unit; cur = next;
+  }
+  return out.map(o => o.subarray(0, target));
+}
 function applyOp(op) {
   if (op.t === 'spectral') { applySpectral(op); return S.sel; }
   const len = S.chans[0]?.length || 0; if (!len) return null;
   const a = Math.round(op.a * len), b = Math.max(a, Math.round(op.b * len));
+  if (op.t === 'extend') {
+    const add = extendMaterial(S.chans.map(ch => ch.subarray(a, b)), op);
+    S.chans = S.chans.map((ch, c) => { const o = new Float32Array(len + add[c].length); o.set(ch.subarray(0, b), 0); o.set(add[c], b); o.set(ch.subarray(b), b + add[c].length); return o; });
+    const total = S.chans[0].length; return [b / total, (b + add[0].length) / total];
+  }
   let newLen = 0;
   S.chans = S.chans.map(ch => {
     const seg = ch.subarray(a, b);
@@ -1137,6 +1192,8 @@ function edit(op) {
   if (op.t === 'stretch' && len + segLen * (op.f - 1) > MAX_FRAMES * 2) { toast('That would make the sound longer than 20 minutes. Select a shorter part.'); return; }
   if (op.t === 'delete' && b - a > 0.999) { toast('Deleting everything would leave nothing to hear.'); return; }
   if (op.t === 'crop' && (!S.sel || b - a > 0.999)) { toast('Select the part you want to keep first.'); return; }
+  if (op.t === 'extend' && segLen < S.rate * 0.2) { toast('Select at least 0.2 s of sound to extend from.'); return; }
+  if (op.t === 'extend' && len + segLen * op.amt > MAX_FRAMES * 2) { toast('That would make the sound longer than 20 minutes. Select a shorter part or add less.'); return; }
   const wasPlaying = !!P.src; stop(false);
   op.a = a; op.b = b; op.selBefore = S.sel;
   S.ops.push(op);
@@ -1157,6 +1214,7 @@ function updateEdit() {
   $('editCount').textContent = S.ops.length ? S.ops.length + (S.ops.length === 1 ? ' edit' : ' edits') : '';
 }
 document.querySelectorAll('[data-f]').forEach(b => b.onclick = () => edit({ t: 'stretch', f: +b.dataset.f, mode: $('smode').value }));
+$('eExt').onclick = () => edit({ t: 'extend', amt: +$('xAmt').value, vr: $('xVar').value, seed: 1 + Math.floor(Math.random() * 1e9) });
 $('eRev').onclick = () => edit({ t: 'reverse' });
 $('eDel').onclick = () => edit({ t: 'delete' });
 $('eCrop').onclick = () => edit({ t: 'crop' });
