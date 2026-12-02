@@ -264,7 +264,7 @@ details.panel>summary:hover h2{color:var(--acc)}
         <div class="field"><label for="gSeed">Seed</label>
           <div class="pair"><input type="number" id="gSeed" min="1" max="999999" value="1"><button class="btn" id="gNew" title="Pick a new random seed and generate">New seed</button></div></div>
         <div class="erow"><button class="btn primary" id="gBtn">Generate</button></div>
-        <p class="hint">Draws a random picture and plays its raw pixels, the way the sample does: vertical stripes turn into pitches, things that change down the picture turn into rhythm. <b>Tones</b> stacks stripes into chords, <b>Drones</b> uses slow gradients, <b>Rhythm</b> skips the picture and writes a drum pattern of short data bursts straight into the bytes, <b>Noise</b> crackles. The same style, length and seed always make the same data.</p>
+        <p class="hint">Draws a random picture and plays its raw pixels, the way the sample does: vertical stripes turn into pitches, things that change down the picture turn into rhythm. <b>Tones</b> stacks stripes into chords, <b>Drones</b> uses slow gradients, <b>Rhythm</b> chops a random picture's bytes into gated slices, stutters and clicks on a looping beat, <b>Noise</b> crackles. The same style, length and seed always make the same data.</p>
       </div>
     </details>
     <details class="panel fold" id="pEdit" open>
@@ -968,7 +968,7 @@ $('sampleBtn').onclick = makeSample;
 function rng(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 function generateData(style, secs, seed) {
   const R = rng(seed * 7919 + style.length), ri = (a, b) => a + Math.floor(R() * (b - a + 1)), pick = a => a[Math.floor(R() * a.length)];
-  if (style === 'rhythm') return rhythmBytes(R, Math.round(secs * 48000));
+  if (style === 'rhythm') return rhythmBytes(R, Math.round(secs * 48000), seed);
   const total = Math.round(secs * 48000), textShare = style === 'mixed' ? 0.25 : style === 'noise' ? 0.1 : 0;
   const W = 320, H = Math.max(8, Math.ceil(total * (1 - textShare) / (W * 4))), P = new Uint8Array(W * H * 4);
   for (let i = 3; i < P.length; i += 4) P[i] = 255; // alpha byte every 4: a buzz under everything, like the sample
@@ -1022,40 +1022,53 @@ function generateData(style, secs, seed) {
   const out = new Uint8Array(P.length + txt.length); out.set(P, 0); out.set(txt, P.length);
   return out;
 }
-/* Rhythm skips the picture: it writes a drum pattern straight into the bytes (8-bit, silence = 128), built from
-   short decaying bursts so nothing rings long enough to turn into a note. Timing assumes 48 kHz. */
-function rhythmBytes(R, total) {
-  const ri = (a, b) => a + Math.floor(R() * (b - a + 1)), SR = 48000;
-  const bpm = ri(90, 160), step = Math.round(SR * 60 / bpm / 4), swing = R() < 0.5 ? 0 : Math.round(step * (0.08 + R() * 0.16));
-  const half = R() < 0.25; // half-time feel: snare on beat 3 only
-  const newBar = () => {
-    const k = Array(16).fill(0), sn = Array(16).fill(0), h = Array(16).fill(0), d = Array(16).fill(0);
-    k[0] = 1; if (R() < 0.8) k[8] = 1; for (let i = 1; i < 16; i++) if (!k[i] && R() < 0.14) k[i] = 0.8;
-    if (half) sn[8] = 1; else { sn[4] = 1; sn[12] = 1; } for (let i = 0; i < 16; i++) if (!sn[i] && R() < 0.07) sn[i] = 0.35;
-    const hatEvery = R() < 0.5 ? 2 : 1; for (let i = 0; i < 16; i++) if (i % hatEvery === 0 && R() < 0.85) h[i] = i % 4 === 2 ? 0.9 : 0.55; if (R() < 0.5) h[14] = -1; // -1 = open hat
-    for (let i = 0; i < 16; i++) if (R() < 0.18) d[i] = 0.5 + R() * 0.5;
-    return { k, sn, h, d };
-  };
-  let pat = newBar();
+/* Rhythm: a glitch sequencer. It cuts short pieces out of a Mixed picture's raw bytes (minus the alpha byte, which
+   only adds a steady whine) and places them on a swung 16-step grid with silence between hits: hard-gated slices,
+   CD-skip stutters, reversed and crushed pieces, clicks and DC jumps, noise ticks and dropouts. A bar's pattern
+   repeats so the groove is recognisable, and mutates a little as it goes. Timing assumes 48 kHz. */
+function rhythmBytes(R, total, seed) {
+  const ri = (a, b) => a + Math.floor(R() * (b - a + 1)), pick = a => a[Math.floor(R() * a.length)], SR = 48000;
+  const raw = generateData('mixed', 5, seed + 101), src = new Float32Array(Math.floor(raw.length * 3 / 4));
+  for (let i = 0, j = 0; i < raw.length; i++) if (i % 4 !== 3) src[j++] = (raw[i] - 128) / 128;
+  let m = 0; for (const v of src) m += v; m /= src.length; for (let i = 0; i < src.length; i++) src[i] -= m;
+  const bpm = ri(85, 150), step = Math.round(SR * 60 / bpm / 4), swing = R() < 0.5 ? 0 : Math.round(step * (0.06 + R() * 0.16));
   const buf = new Float32Array(total);
-  const add = (pos, len, fn) => { for (let i = 0; i < len && pos + i < total; i++) if (pos + i >= 0) buf[pos + i] += fn(i / SR, i); };
-  const kick = (pos, v) => { let ph = 0; add(pos, Math.round(SR * 0.28), t => { ph += 2 * Math.PI * (42 + 110 * Math.exp(-t * 28)) / SR; return v * Math.sin(ph) * Math.exp(-t * 11) * 0.95; }); };
-  const snare = (pos, v) => { let ph = 0; add(pos, Math.round(SR * 0.2), t => { ph += 2 * Math.PI * 190 / SR; return v * ((R() * 2 - 1) * Math.exp(-t * 22) * 0.55 + Math.sin(ph) * Math.exp(-t * 35) * 0.3); }); };
-  const hat = (pos, v, open) => { let prev = 0; add(pos, Math.round(SR * (open ? 0.22 : 0.045)), t => { const n = R() * 2 - 1, o = n - prev; prev = n; return v * o * 0.22 * Math.exp(-t * (open ? 14 : 75)); }); };
-  const data = (pos, v) => { // a burst of random bytes: a short repeating chunk, crushed and decaying
-    const L = ri(2, 64), chunk = Array.from({ length: L }, () => R() * 2 - 1), crush = ri(1, 6);
-    add(pos, Math.round(SR * (0.025 + R() * 0.05)), (t, i) => v * chunk[Math.floor(i / crush) % L] * 0.4 * Math.exp(-t * 45));
+  const env = (shape, t, len) => shape === 'gate' ? (t < len - 64 ? 1 : (len - t) / 64) : shape === 'dec' ? Math.exp(-t / len * 5) : Math.min(1, t / 32) * Math.exp(-t / len * 2.5);
+  const crushed = (x, hold, bits, i, st) => { if (i % hold === 0) st.v = x; const q = 2 ** bits; return Math.round(st.v * q) / q; };
+  const play = (pos, e) => {
+    const len = e.len, st = { v: 0 }, off = e.off;
+    for (let i = 0; i < len; i++) {
+      const at = pos + i; if (at < 0 || at >= total) continue;
+      let x;
+      if (e.t === 'slice') x = src[(off + (e.rev ? len - i : i)) % src.length];
+      else if (e.t === 'stutter') x = src[(off + (i % e.loop)) % src.length] * (1 - 0.7 * Math.floor(i / e.loop) / Math.max(1, Math.floor(len / e.loop)));
+      else if (e.t === 'click') x = (i < e.w ? e.sign : 0) + (i < e.w * 6 ? e.sign * 0.35 * Math.exp(-i / (e.w * 2)) : 0);
+      else if (e.t === 'noise') x = R() * 2 - 1;
+      else continue;
+      buf[at] += e.v * crushed(x, e.hold, e.bits, i, st) * env(e.shape, i, len);
+    }
   };
+  const newEvent = (s16) => {
+    const strong = s16 % 4 === 0, r = R();
+    if (strong && r < 0.45) return { t: 'click', w: ri(2, 60), sign: R() < 0.5 ? 1 : -1, len: ri(400, 2400), v: 0.6, hold: 1, bits: 8, shape: 'dec' };
+    if (r < 0.5) return { t: 'slice', off: ri(0, src.length - 1), len: Math.round(step * pick([0.25, 0.5, 0.75, 1, 1.5])), rev: R() < 0.3, v: 0.6 + R() * 0.4, hold: pick([1, 1, 2, 3, 6, 12]), bits: pick([8, 6, 4, 3, 2]), shape: pick(['gate', 'gate', 'dec', 'hit']) };
+    if (r < 0.65) { const loop = Math.round(step / pick([1, 1.5, 2, 3, 4])); return { t: 'stutter', off: ri(0, src.length - 1), loop, len: loop * ri(2, 4), v: 0.7, hold: pick([1, 2, 4]), bits: pick([8, 5, 3]), shape: 'gate' }; }
+    if (r < 0.8) return { t: 'noise', len: ri(300, 2200), v: 0.25 + R() * 0.25, hold: pick([1, 3, 8, 20]), bits: pick([8, 3, 1]), shape: 'dec' };
+    return null; // dropout
+  };
+  const newBar = () => Array.from({ length: 16 }, (_, s16) => (s16 % 4 === 0 || R() < 0.55) ? newEvent(s16) : null);
+  let pat = newBar();
   const steps = Math.ceil(total / step);
   for (let n = 0; n < steps; n++) {
     const s16 = n % 16, bar = Math.floor(n / 16);
-    if (s16 === 0 && bar > 0 && bar % 4 === 0 && R() < 0.6) pat = newBar(); // the groove shifts every few bars
-    const pos = n * step + (n % 2 ? swing : 0), fill = bar % 4 === 3 && s16 >= 12;
-    if (pat.k[s16]) kick(pos, pat.k[s16]);
-    if (pat.sn[s16] || (fill && R() < 0.6)) snare(pos, pat.sn[s16] || 0.5 + R() * 0.4);
-    if (fill && R() < 0.4) snare(pos + (step >> 1), 0.4);
-    if (pat.h[s16]) hat(pos, Math.abs(pat.h[s16]), pat.h[s16] < 0);
-    if (pat.d[s16]) data(pos, pat.d[s16]);
+    if (s16 === 0 && bar > 0) { if (bar % 4 === 0 && R() < 0.5) pat = newBar(); else for (let k = 0; k < 16; k++) if (R() < 0.12) pat[k] = R() < 0.3 ? null : newEvent(k); }
+    const pos = n * step + (n % 2 ? swing : 0);
+    if (bar % 4 === 3 && s16 === 12 && R() < 0.75) { // buffer freeze: the last beat of the phrase skips like a scratched CD
+      const loop = Math.round(step / pick([2, 3, 4])), off = ri(0, src.length - 1);
+      play(pos, { t: 'stutter', off, loop, len: step * 4, v: 0.8, hold: pick([1, 2]), bits: pick([8, 4]), shape: 'gate' });
+      n += 3; continue;
+    }
+    if (pat[s16]) play(pos, pat[s16]);
   }
   let pk = 0; for (const v of buf) pk = Math.max(pk, Math.abs(v));
   const out = new Uint8Array(total), g = pk ? 0.95 / pk : 1;
