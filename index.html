@@ -1171,72 +1171,106 @@ function extendMaterial(src, op) {
   }
   return out.map(o => o.subarray(0, target));
 }
-/* glitch effects on one channel's segment; same length out. Randomness comes from the op's seed, so every
-   channel gets the same treatment and a replay after re-import gives the same result. */
+/* where the hits are: positions (in samples) where the energy jumps up, strongest first, at least 40 ms apart */
+function findOnsets(seg, SR) {
+  const hop = 128, nE = Math.floor(seg.length / hop), rise = [];
+  let prev = 0; for (let i = 0; i < hop; i++) prev += seg[i] ** 2;
+  for (let q = 1; q < nE; q++) { let e = 0; for (let i = 0; i < hop; i++) e += seg[q * hop + i] ** 2; if (e > prev * 2 && e > 1e-6 * hop) rise.push([e - prev, q * hop]); prev = e; }
+  rise.sort((x, y) => y[0] - x[0]);
+  const gap = SR * 0.04, out = [];
+  for (const [, pos] of rise) if (out.every(o => Math.abs(o - pos) > gap)) out.push(pos);
+  return out;
+}
+/* glitch effects on one channel's segment; same length out. They look for the hits in the selection and work on
+   those, so sparse material with gaps doesn't just get silence rearranged. Randomness comes from the op's seed:
+   every channel gets the same treatment, and a replay after re-import gives the same result. */
 function glitchFx(seg, op) {
   const R = rng(op.seed), k = op.k, len = seg.length, out = new Float32Array(len), SR = S.rate;
   if (len < 8) return seg.slice();
-  const read = p => { const i = Math.floor(p); if (i < 0) return 0; if (i >= len - 1) return seg[len - 1]; const f = p - i; return seg[i] * (1 - f) + seg[i + 1] * f; };
-  const fadeLen = Math.min(96, len >> 3), edge = (i, n) => Math.min(1, i / fadeLen, (n - i) / fadeLen); // tiny fades so cuts click less
+  const read = p => { const i = Math.floor(p); if (i < 0 || i >= len - 1) return 0; const f = p - i; return seg[i] * (1 - f) + seg[i + 1] * f; };
+  const fadeLen = Math.min(96, len >> 3), edge = (i, n) => Math.max(0, Math.min(1, i / fadeLen, (n - i) / fadeLen)); // tiny fades so cuts click less
+  const on = findOnsets(seg, SR), onSorted = [...on].sort((a, b) => a - b);
+  let peak = 0; for (const v of seg) peak = Math.max(peak, Math.abs(v));
   switch (op.fx) {
     case 'stutter': { // a few short moments inside the selection get caught and repeated; the rest is untouched
       out.set(seg);
-      const hop = 128, nE = Math.floor(len / hop), rise = [];
-      for (let q = 1; q < nE; q++) { let e0 = 0, e1 = 0; for (let i = 0; i < hop; i++) { e0 += seg[(q - 1) * hop + i] ** 2; e1 += seg[q * hop + i] ** 2; } rise.push([e1 - e0, q * hop]); }
-      rise.sort((x, y) => y[0] - x[0]);
-      const onsets = rise.slice(0, Math.max(4, Math.floor(rise.length / 8))).filter(r => r[0] > 0).map(r => r[1]);
-      const events = [1, 2, 3, 5, 8][k - 1], baseC = SR * [0.12, 0.09, 0.07, 0.05, 0.035][k - 1], used = [];
+      const events = [1, 2, 3, 5, 8][k - 1], baseC = SR * [0.12, 0.09, 0.07, 0.05, 0.035][k - 1], used = [], cand = on.slice(0, Math.max(4, events * 3));
       for (let ev = 0, tries = 0; ev < events && tries < events * 20; tries++) {
         const c = Math.max(32, Math.round(baseC * (0.7 + R() * 0.6))), reps = 2 + Math.floor(R() * (k + 1)), span = c * reps;
         if (span >= len) continue;
-        let pos = onsets.length ? onsets[Math.floor(R() * onsets.length)] : Math.floor(R() * (len - span)); // start on a hit when there is one
+        let pos = cand.length ? cand[Math.floor(R() * cand.length)] : Math.floor(R() * (len - span)); // start on a hit when there is one
         pos = Math.min(pos, len - span);
         if (used.some(([a, b]) => pos < b && pos + span > a)) continue;
         used.push([pos, pos + span]); ev++;
+        for (let j = 0; j < Math.min(fadeLen, c); j++) out[pos + c - 1 - j] *= j / fadeLen;
         for (let r = 1; r < reps; r++) for (let j = 0; j < c; j++) out[pos + r * c + j] = seg[pos + j] * edge(j, c);
-        for (let j = 0; j < Math.min(fadeLen, c); j++) out[pos + c - 1 - j] *= j / fadeLen; // soften the first copy's tail before the repeats
       }
       break;
     }
-    case 'roll': {
-      const minC = Math.max(32, Math.floor(len / [8, 16, 32, 64, 128][k - 1])); let pos = 0, size = Math.floor(len / 2);
-      while (pos < len) { const c = Math.max(minC, size); for (let i = 0; i < c && pos + i < len; i++) out[pos + i] = seg[i] * edge(i, c); pos += c; size = Math.floor(size / 2); }
+    case 'roll': { // from a hit: repeats that halve in length and build up, for a beat or two; then the original resumes
+      const strong = on.filter(x => len - x > SR * 0.15), p0 = strong.length ? strong[Math.floor(R() * Math.min(3, strong.length))] : 0; // one of the strongest hits
+      const rest = Math.min(len - p0, Math.round(SR * [0.5, 0.75, 1, 1.5, 2][k - 1]));
+      out.set(seg);
+      let c = Math.min(Math.round(rest / 2), Math.round(SR * [0.25, 0.18, 0.125, 0.09, 0.06][k - 1])), pos = p0, n = 0;
+      const minC = Math.max(64, Math.round(SR * [0.06, 0.04, 0.025, 0.015, 0.008][k - 1]));
+      while (pos < p0 + rest) {
+        const g = 0.55 + 0.45 * (pos - p0) / Math.max(1, rest); // build-up
+        for (let i = 0; i < c && pos + i < p0 + rest; i++) out[pos + i] = seg[p0 + i] * edge(i, c) * g;
+        pos += c; if (++n % 2 === 0) c = Math.max(minC, c >> 1);
+      }
       break;
     }
-    case 'shuffle': {
-      const n = Math.min([4, 8, 16, 32, 64][k - 1], Math.floor(len / 64)), c = Math.floor(len / n), order = [...Array(n).keys()];
-      for (let i = n - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
-      for (let q = 0; q < n; q++) for (let i = 0; i < c; i++) out[q * c + i] = seg[order[q] * c + i] * edge(i, c);
-      for (let i = n * c; i < len; i++) out[i] = seg[i];
+    case 'shuffle': { // cut at the hits (or into equal slices when there are none) and shuffle the pieces
+      const want = [4, 8, 16, 32, 64][k - 1];
+      let cuts = onSorted.length >= 3 ? [0, ...onSorted.filter(x => x > 64)] : [];
+      if (cuts.length < 3) { const n = Math.min(want, Math.max(2, Math.floor(len / 64))); cuts = Array.from({ length: n }, (_, q) => Math.round(q * len / n)); }
+      while (cuts.length > want) cuts.splice(1 + Math.floor(R() * (cuts.length - 1)), 1);
+      const pieces = cuts.map((a, q) => [a, q + 1 < cuts.length ? cuts[q + 1] : len]);
+      for (let q = pieces.length - 1; q > 0; q--) { const j = Math.floor(R() * (q + 1)); [pieces[q], pieces[j]] = [pieces[j], pieces[q]]; }
+      let pos = 0; const pRev = Math.max(0, (k - 2) * 0.15);
+      for (const [a, b] of pieces) { const n = b - a, rev = R() < pRev; for (let i = 0; i < n && pos < len; i++, pos++) out[pos] = seg[rev ? b - 1 - i : a + i] * edge(i, n); }
       break;
     }
-    case 'chop': {
-      const steps = [8, 8, 16, 16, 32][k - 1], c = len / steps, keep = 0.75 - k * 0.09, on = Array.from({ length: steps }, (_, i) => i === 0 || R() < keep);
-      for (let i = 0; i < len; i++) { const q = Math.min(steps - 1, Math.floor(i / c)), j = i - q * c; out[i] = on[q] ? seg[i] * edge(j, c) : 0; }
+    case 'chop': { // rhythmic gate; at higher amounts some open steps re-trigger the step before
+      const steps = [8, 16, 16, 32, 32][k - 1], c = len / steps, keep = [0.6, 0.5, 0.4, 0.35, 0.3][k - 1];
+      const st = Array.from({ length: steps }, (_, q) => q === 0 || R() < keep ? (q > 0 && k >= 3 && R() < 0.35 ? 'again' : 'on') : 'off');
+      for (let q = 0; q < steps; q++) { const a = Math.round(q * c), b = Math.round((q + 1) * c), from = st[q] === 'again' ? Math.round((q - 1) * c) : a;
+        for (let i = a; i < b && i < len; i++) out[i] = st[q] === 'off' ? 0 : seg[from + i - a] * edge(i - a, b - a); }
       break;
     }
-    case 'crush': {
-      const bits = [8, 6, 4, 3, 2][k - 1], hold = [2, 4, 8, 16, 32][k - 1], qn = 2 ** (bits - 1); let h = 0;
+    case 'crush': { // quantize against the sound's own level so it always bites, and hold samples longer
+      const levels = [24, 12, 6, 4, 2][k - 1], hold = [2, 4, 8, 16, 40][k - 1], qn = levels / Math.max(1e-6, peak); let h = 0;
       for (let i = 0; i < len; i++) { if (i % hold === 0) h = Math.round(seg[i] * qn) / qn; out[i] = h; }
       break;
     }
-    case 'tapestop': { // starts slowing after a lead-in that gets shorter as amount goes up
-      const lead2 = Math.floor(len * [0.6, 0.45, 0.3, 0.15, 0][k - 1]);
-      let p = 0; for (let i = 0; i < len; i++) { const t = i < lead2 ? 0 : (i - lead2) / Math.max(1, len - lead2), sp = Math.max(0, 1 - t) ** 1.6; out[i] = read(p) * Math.min(1, (len - i) / fadeLen); p += i < lead2 ? 1 : sp; }
+    case 'tapestop': { // play normally up to a hit, then slow down to a halt and fade to silence
+      const want = Math.floor(len * [0.5, 0.35, 0.2, 0.1, 0][k - 1]), p0 = onSorted.find(x => x >= want) ?? want;
+      let p = 0;
+      for (let i = 0; i < len; i++) { const t = i < p0 ? 0 : (i - p0) / Math.max(1, len - p0), sp = Math.max(0, 1 - t) ** 1.6; out[i] = read(p) * (i < p0 ? 1 : Math.sqrt(sp)); p += i < p0 ? 1 : sp; }
       break;
     }
-    case 'skip': {
-      const pRep = 0.25 + k * 0.1; let src = 0, i = 0;
+    case 'skip': { // a skipping CD that sticks on hits: short loops, sometimes jumping back
+      const pRep = [0.4, 0.5, 0.6, 0.7, 0.8][k - 1]; let src = 0, i = 0, lastSnap = -1;
       while (i < len) {
-        const c = Math.floor(SR * (0.02 + R() * (0.03 + 0.03 * k))), reps = R() < pRep ? 1 + Math.floor(R() * (1 + k)) : 1;
-        for (let r = 0; r < reps && i < len; r++) for (let j = 0; j < c && i < len; j++, i++) out[i] = read(src + j) * edge(j, c);
-        src += c * (R() < 0.15 * k ? -1 : 1); if (src < 0) src = 0; // sometimes it jumps back
+        const c = Math.floor(SR * (0.04 + R() * (0.02 + 0.02 * k)));
+        let start = src;
+        if (R() < pRep) { const near = onSorted.filter(x => x <= src + c && x >= src - SR * 0.5 && x !== lastSnap); if (near.length) { start = near[near.length - 1]; lastSnap = start; } } // each hit catches once
+        const reps = R() < pRep ? 2 + Math.floor(R() * (1 + k)) : 1;
+        for (let r = 0; r < reps && i < len; r++) for (let j = 0; j < c && i < len; j++, i++) out[i] = read(start + j) * edge(j, c);
+        src = start + c; if (R() < 0.08 * k) src = Math.max(0, src - c * (2 + Math.floor(R() * 4)));
       }
       break;
     }
-    case 'wobble': {
-      const depth = 0.02 * k, f1 = 0.5 + R() * 2, f2 = 3 + R() * 5; let p = 0, drift = 0;
-      for (let i = 0; i < len; i++) { const t = i / SR; drift += (R() - 0.5) * 0.0004 * k; drift *= 0.9995; const sp = 1 + depth * Math.sin(2 * Math.PI * f1 * t) + depth * 0.4 * Math.sin(2 * Math.PI * f2 * t) + drift; out[i] = read(p); p = Math.max(0, p + sp); }
+    case 'wobble': { // warped tape: deep, uneven speed changes, random jumps and (at high amounts) dropouts
+      const depth = [0.05, 0.1, 0.16, 0.24, 0.35][k - 1], f1 = 0.7 + R() * 2.5, f2 = 4 + R() * 6; let p = 0, drift = 0, jump = 1, drop = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / SR;
+        if (i % 2400 === 0) { if (R() < 0.04 * k) jump = 1 + (R() - 0.5) * depth * 3; else jump += (1 - jump) * 0.5; if (k >= 4 && R() < 0.05 * k) drop = Math.round(SR * (0.01 + R() * 0.04)); }
+        drift += (R() - 0.5) * 0.001 * k; drift *= 0.999;
+        const sp = Math.max(0.05, jump * (1 + depth * Math.sin(2 * Math.PI * f1 * t) + depth * 0.5 * Math.sin(2 * Math.PI * f2 * t)) + drift);
+        out[i] = drop > 0 ? 0 : read(p); if (drop > 0) drop--;
+        p += sp; if (p >= len - 1) p -= len - 1; // wrap instead of running off the end
+      }
       break;
     }
     default: return seg.slice();
