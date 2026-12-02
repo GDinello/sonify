@@ -84,6 +84,15 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
 
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:10px;min-width:0}
 .panel h2{margin:0;font-size:15px;font-weight:600}
+details.panel{display:block}
+details.panel>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;margin:-2px 0;border-radius:4px}
+details.panel>summary::-webkit-details-marker{display:none}
+details.panel>summary::before{content:"▸";color:var(--muted);font-size:12px;width:10px;flex:none}
+details.panel[open]>summary::before{content:"▾"}
+details.panel>summary>*{flex:1 1 auto;min-width:0}
+details.panel>summary:hover h2{color:var(--acc)}
+.pbody{display:flex;flex-direction:column;gap:10px;margin-top:12px;min-width:0}
+#pGen .field{max-width:480px}
 .side{display:flex;flex-direction:column;gap:16px;min-width:0}
 .field{display:grid;grid-template-columns:120px minmax(0,1fr);gap:8px;align-items:center}
 .field label{color:var(--muted);font-size:13px}
@@ -163,25 +172,9 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
 
 <div class="work">
  <div class="side">
-  <section class="panel" aria-label="Generate data">
-    <h2>Generate data</h2>
-    <div class="field"><label for="gStyle">Style</label>
-      <select id="gStyle">
-        <option value="mixed" selected>Mixed (like the sample)</option>
-        <option value="tones">Tones</option>
-        <option value="drones">Drones</option>
-        <option value="rhythm">Rhythm</option>
-        <option value="noise">Noise</option>
-      </select></div>
-    <div class="field"><label for="gLen">Length</label>
-      <select id="gLen"><option value="3">about 3 s</option><option value="6" selected>about 6 s</option><option value="12">about 12 s</option><option value="30">about 30 s</option></select></div>
-    <div class="field"><label for="gSeed">Seed</label>
-      <div class="pair"><input type="number" id="gSeed" min="1" max="999999" value="1"><button class="btn" id="gNew" title="Pick a new random seed and generate">New seed</button></div></div>
-    <div class="erow"><button class="btn primary" id="gBtn">Generate</button></div>
-    <p class="hint">Draws a random picture and plays its raw pixels, the way the sample does: vertical stripes turn into pitches, things that change down the picture turn into rhythm. <b>Tones</b> stacks stripes into chords, <b>Drones</b> uses slow gradients, <b>Rhythm</b> repeats bands as a beat, <b>Noise</b> crackles. The same style, length and seed always make the same data.</p>
-  </section>
-  <section class="panel" aria-label="Import raw data">
-    <h2>Import raw data</h2>
+  <details class="panel fold" id="pImp" open>
+    <summary><h2>Import raw data</h2></summary>
+    <div class="pbody">
     <div class="field"><label for="enc">Encoding</label>
       <select id="enc">
         <option value="s16" selected>Signed 16-bit PCM</option>
@@ -216,7 +209,8 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
     <label class="check"><input type="checkbox" id="fade" checked> 10 ms fade in and out</label>
     <label class="check"><input type="checkbox" id="tame" checked> Float: silence values beyond ±4</label>
     <p class="hint">Settings apply as you change them. Raw data is often dense noise or square waves, which sound far louder than their peak suggests. So the loudest moment is normalized to 0.25 (−12 dB, the most allowed is 0.5), and the average loudness is then capped at −24 dB RMS, which brings harsh noise down further. Without normalizing, values are still clipped to ±1. Random bytes read as floats are mostly tiny or enormous, so one giant value would make the rest silent; the float option drops those.</p>
-  </section>
+    </div>
+  </details>
  </div>
 
   <section class="view" aria-label="Sound">
@@ -254,8 +248,28 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
       </div>
       <span class="pill busy" id="status">Loading</span>
     </div>
-    <div class="panel" aria-label="Edit">
-      <div class="edit-head"><h2>Edit</h2><span class="meta" id="selInfo">Drag across the waveform to select a part</span></div>
+    <details class="panel fold" id="pGen" open>
+      <summary><h2>Generate data</h2></summary>
+      <div class="pbody">
+        <div class="field"><label for="gStyle">Style</label>
+          <select id="gStyle">
+            <option value="mixed" selected>Mixed (like the sample)</option>
+            <option value="tones">Tones</option>
+            <option value="drones">Drones</option>
+            <option value="rhythm">Rhythm</option>
+            <option value="noise">Noise</option>
+          </select></div>
+        <div class="field"><label for="gLen">Length</label>
+          <select id="gLen"><option value="3">about 3 s</option><option value="6" selected>about 6 s</option><option value="12">about 12 s</option><option value="30">about 30 s</option></select></div>
+        <div class="field"><label for="gSeed">Seed</label>
+          <div class="pair"><input type="number" id="gSeed" min="1" max="999999" value="1"><button class="btn" id="gNew" title="Pick a new random seed and generate">New seed</button></div></div>
+        <div class="erow"><button class="btn primary" id="gBtn">Generate</button></div>
+        <p class="hint">Draws a random picture and plays its raw pixels, the way the sample does: vertical stripes turn into pitches, things that change down the picture turn into rhythm. <b>Tones</b> stacks stripes into chords, <b>Drones</b> uses slow gradients, <b>Rhythm</b> repeats bands as a beat, <b>Noise</b> crackles. The same style, length and seed always make the same data.</p>
+      </div>
+    </details>
+    <details class="panel fold" id="pEdit" open>
+      <summary><div class="edit-head"><h2>Edit</h2><span class="meta" id="selInfo">Drag across the waveform to select a part</span></div></summary>
+      <div class="pbody">
       <div class="erow">
         <button class="btn primary" id="playSel">Play selection</button>
         <button class="btn" id="selAll">Select all</button>
@@ -283,10 +297,12 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
         <span class="unit" id="editCount"></span>
       </div>
       <p class="hint">Erase and Boost paint straight onto the spectrogram: each stroke is one edit, and Undo takes it back. Each tool here works on the selection, or on the whole sound when nothing is selected. Delete removes the selection; Crop keeps only the selection. After a stretch the new, longer part stays selected, so you can stack them. Edits survive changes to the import settings: they're replayed on the new reading of the file.</p>
-    </div>
-    <div class="panel" aria-label="Export">
+      </div>
+    </details>
+    <details class="panel fold" id="pExp" open>
+      <summary><h2>Export</h2></summary>
+      <div class="pbody">
       <div class="erow">
-        <h2 class="exp-h">Export</h2>
         <label for="fmt" class="sr">Export format</label>
         <select id="fmt" title="Export format">
           <option value="wav16" selected>WAV · 16-bit PCM</option>
@@ -299,7 +315,8 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
         <button class="btn hot" id="saveBtn">Export .wav</button>
       </div>
       <p class="hint" id="expHint">Saves the sound as it is now, with your edits and the gain.</p>
-    </div>
+      </div>
+    </details>
     <div class="stats">
       <div class="stat"><span>Duration</span><b id="sDur">—</b></div>
       <div class="stat"><span>Samples</span><b id="sLen">—</b></div>
@@ -1264,6 +1281,10 @@ function logoLevel() {
 function logoQuiet() { lvl = 0; logos.forEach(([el]) => { el.style.setProperty('--amp', 0); el.style.translate = ''; }); $('brand').classList.remove('loud'); restore(); }
 
 addEventListener('resize', draw);
+document.querySelectorAll('details.fold').forEach(d => {
+  try { const v = localStorage.getItem('sonify-open-' + d.id); if (v !== null) d.open = v === '1'; } catch (e) {}
+  d.addEventListener('toggle', () => { try { localStorage.setItem('sonify-open-' + d.id, d.open ? '1' : '0'); } catch (e) {} if (d.id === 'pEdit' || d.id === 'pGen') draw(); });
+});
 function setTall(on) {
   $('stage').classList.toggle('tall', on); $('sizeBtn').setAttribute('aria-pressed', on);
   $('sizeBtn').textContent = on ? 'compact ↕' : 'expand ↕'; $('sizeBtn').title = on ? 'Make the waveform and spectrogram shorter' : 'Make the waveform and spectrogram taller';
