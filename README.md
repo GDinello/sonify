@@ -6,7 +6,8 @@ Open any file in the browser and hear its raw bytes as sound, like Audacity's
 - **Generate data**: draws a seeded random picture (Mixed, Tones, Drones or Noise) and
   plays its raw pixels, like the built-in sample. Stripes become pitches, changes down the
   picture become rhythm. **Rhythm** chops random picture bytes into gated slices, CD-skip stutters,
-  clicks and crushed noise on a looping, mutating beat. The same style, length and seed always
+  clicks and crushed noise on a looping, mutating beat, at a tempo you set (or a random one),
+  rounded to whole bars so it loops cleanly. The same style, length, tempo and seed always
   give the same data.
 - Read the bytes as 8, 16, 24 or 32-bit PCM, 32/64-bit float, U-Law or A-Law,
   either byte order, mono or stereo, from any start offset and at any sample rate
