@@ -152,6 +152,7 @@ details.panel>summary:hover h2{color:var(--acc)}
 .erow select{border:1px solid var(--line);background:var(--bg);border-radius:6px;padding:5px 7px}
 .erow label{display:flex;gap:6px;align-items:center;color:var(--muted);font-size:13px}
 .btn.x{font-family:var(--f-mono);min-width:46px}
+.erow input[type=range]{width:90px;accent-color:var(--acc)}
 #selInfo{color:var(--muted)}
 .drop{position:fixed;inset:0;z-index:50;display:grid;place-items:center;background:color-mix(in srgb,var(--bg) 80%,transparent);
   border:3px dashed var(--acc);font-family:var(--f-display);font-size:28px;color:var(--acc)}
@@ -287,6 +288,18 @@ details.panel>summary:hover h2{color:var(--acc)}
         <span class="lbl">Shrink</span>
         <button class="btn x" data-f="0.5">÷2</button><button class="btn x" data-f="0.25">÷4</button><button class="btn x" data-f="0.1">÷10</button>
       </div>
+      <div class="erow" role="group" aria-label="Glitch effects">
+        <span class="lbl">Glitch</span>
+        <button class="btn" data-fx="stutter" title="Repeat the first slice of the selection to fill it">Stutter</button>
+        <button class="btn" data-fx="roll" title="Beat-repeat roll: repeats that get shorter and faster">Roll</button>
+        <button class="btn" data-fx="shuffle" title="Cut into slices and shuffle them">Shuffle</button>
+        <button class="btn" data-fx="chop" title="Gate it on and off in a random rhythm">Chop</button>
+        <button class="btn" data-fx="crush" title="Fewer bits and a lower sample rate">Crush</button>
+        <button class="btn" data-fx="tapestop" title="Slow down to a halt, pitch dropping">Tape stop</button>
+        <button class="btn" data-fx="skip" title="A skipping CD: short loops while it limps forward">Skip</button>
+        <button class="btn" data-fx="wobble" title="Warped tape: the speed drifts and wavers">Wobble</button>
+        <label for="fxAmt">amount <input type="range" id="fxAmt" min="1" max="5" value="3"></label>
+      </div>
       <div class="erow" role="group" aria-label="Extend">
         <span class="lbl">Extend</span>
         <label for="xAmt">add <select id="xAmt"><option value="0.5">half as much again</option><option value="1" selected>as much again</option><option value="2">twice as much</option><option value="4">four times as much</option></select></label>
@@ -302,7 +315,7 @@ details.panel>summary:hover h2{color:var(--acc)}
         <button class="btn" id="eClear">Clear all edits</button>
         <span class="unit" id="editCount"></span>
       </div>
-      <p class="hint">Extend cuts the selection (or the whole sound) into pieces, on its beat when it has one, and strings them into a new sequence placed right after it; each press makes a different take. Erase and Boost paint straight onto the spectrogram: each stroke is one edit, and Undo takes it back. Each tool here works on the selection, or on the whole sound when nothing is selected. Delete removes the selection; Crop keeps only the selection. After a stretch the new, longer part stays selected, so you can stack them. Edits survive changes to the import settings: they're replayed on the new reading of the file.</p>
+      <p class="hint">Glitch effects keep the selection's length, so the timing around it stays put; amount goes from subtle (1) to wrecked (5), and each press is a new random take. Extend cuts the selection (or the whole sound) into pieces, on its beat when it has one, and strings them into a new sequence placed right after it; each press makes a different take. Erase and Boost paint straight onto the spectrogram: each stroke is one edit, and Undo takes it back. Each tool here works on the selection, or on the whole sound when nothing is selected. Delete removes the selection; Crop keeps only the selection. After a stretch the new, longer part stays selected, so you can stack them. Edits survive changes to the import settings: they're replayed on the new reading of the file.</p>
       </div>
     </details>
     <details class="panel fold" id="pExp" open>
@@ -1158,6 +1171,60 @@ function extendMaterial(src, op) {
   }
   return out.map(o => o.subarray(0, target));
 }
+/* glitch effects on one channel's segment; same length out. Randomness comes from the op's seed, so every
+   channel gets the same treatment and a replay after re-import gives the same result. */
+function glitchFx(seg, op) {
+  const R = rng(op.seed), k = op.k, len = seg.length, out = new Float32Array(len), SR = S.rate;
+  if (len < 8) return seg.slice();
+  const read = p => { const i = Math.floor(p); if (i < 0) return 0; if (i >= len - 1) return seg[len - 1]; const f = p - i; return seg[i] * (1 - f) + seg[i + 1] * f; };
+  const fadeLen = Math.min(96, len >> 3), edge = (i, n) => Math.min(1, i / fadeLen, (n - i) / fadeLen); // tiny fades so cuts click less
+  switch (op.fx) {
+    case 'stutter': { const n = [2, 3, 4, 8, 16][k - 1], c = Math.max(8, Math.floor(len / n)); for (let i = 0; i < len; i++) out[i] = seg[i % c] * edge(i % c, c); break; }
+    case 'roll': {
+      const minC = Math.max(32, Math.floor(len / [8, 16, 32, 64, 128][k - 1])); let pos = 0, size = Math.floor(len / 2);
+      while (pos < len) { const c = Math.max(minC, size); for (let i = 0; i < c && pos + i < len; i++) out[pos + i] = seg[i] * edge(i, c); pos += c; size = Math.floor(size / 2); }
+      break;
+    }
+    case 'shuffle': {
+      const n = Math.min([4, 8, 16, 32, 64][k - 1], Math.floor(len / 64)), c = Math.floor(len / n), order = [...Array(n).keys()];
+      for (let i = n - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+      for (let q = 0; q < n; q++) for (let i = 0; i < c; i++) out[q * c + i] = seg[order[q] * c + i] * edge(i, c);
+      for (let i = n * c; i < len; i++) out[i] = seg[i];
+      break;
+    }
+    case 'chop': {
+      const steps = [8, 8, 16, 16, 32][k - 1], c = len / steps, keep = 0.75 - k * 0.09, on = Array.from({ length: steps }, (_, i) => i === 0 || R() < keep);
+      for (let i = 0; i < len; i++) { const q = Math.min(steps - 1, Math.floor(i / c)), j = i - q * c; out[i] = on[q] ? seg[i] * edge(j, c) : 0; }
+      break;
+    }
+    case 'crush': {
+      const bits = [8, 6, 4, 3, 2][k - 1], hold = [2, 4, 8, 16, 32][k - 1], qn = 2 ** (bits - 1); let h = 0;
+      for (let i = 0; i < len; i++) { if (i % hold === 0) h = Math.round(seg[i] * qn) / qn; out[i] = h; }
+      break;
+    }
+    case 'tapestop': { // starts slowing after a lead-in that gets shorter as amount goes up
+      const lead2 = Math.floor(len * [0.6, 0.45, 0.3, 0.15, 0][k - 1]);
+      let p = 0; for (let i = 0; i < len; i++) { const t = i < lead2 ? 0 : (i - lead2) / Math.max(1, len - lead2), sp = Math.max(0, 1 - t) ** 1.6; out[i] = read(p) * Math.min(1, (len - i) / fadeLen); p += i < lead2 ? 1 : sp; }
+      break;
+    }
+    case 'skip': {
+      const pRep = 0.25 + k * 0.1; let src = 0, i = 0;
+      while (i < len) {
+        const c = Math.floor(SR * (0.02 + R() * (0.03 + 0.03 * k))), reps = R() < pRep ? 1 + Math.floor(R() * (1 + k)) : 1;
+        for (let r = 0; r < reps && i < len; r++) for (let j = 0; j < c && i < len; j++, i++) out[i] = read(src + j) * edge(j, c);
+        src += c * (R() < 0.15 * k ? -1 : 1); if (src < 0) src = 0; // sometimes it jumps back
+      }
+      break;
+    }
+    case 'wobble': {
+      const depth = 0.02 * k, f1 = 0.5 + R() * 2, f2 = 3 + R() * 5; let p = 0, drift = 0;
+      for (let i = 0; i < len; i++) { const t = i / SR; drift += (R() - 0.5) * 0.0004 * k; drift *= 0.9995; const sp = 1 + depth * Math.sin(2 * Math.PI * f1 * t) + depth * 0.4 * Math.sin(2 * Math.PI * f2 * t) + drift; out[i] = read(p); p = Math.max(0, p + sp); }
+      break;
+    }
+    default: return seg.slice();
+  }
+  return out;
+}
 function applyOp(op) {
   if (op.t === 'spectral') { applySpectral(op); return S.sel; }
   const len = S.chans[0]?.length || 0; if (!len) return null;
@@ -1173,6 +1240,7 @@ function applyOp(op) {
     let mid;
     if (op.t === 'stretch') mid = stretchSeg(seg, op.f, op.mode);
     else if (op.t === 'reverse') mid = seg.slice().reverse();
+    else if (op.t === 'fx') mid = glitchFx(seg, op);
     else if (op.t === 'crop') { newLen = seg.length; return seg.slice(); }
     else mid = new Float32Array(0);
     newLen = mid.length;
@@ -1214,6 +1282,7 @@ function updateEdit() {
   $('editCount').textContent = S.ops.length ? S.ops.length + (S.ops.length === 1 ? ' edit' : ' edits') : '';
 }
 document.querySelectorAll('[data-f]').forEach(b => b.onclick = () => edit({ t: 'stretch', f: +b.dataset.f, mode: $('smode').value }));
+document.querySelectorAll('[data-fx]').forEach(b => b.onclick = () => edit({ t: 'fx', fx: b.dataset.fx, k: +$('fxAmt').value, seed: 1 + Math.floor(Math.random() * 1e9) }));
 $('eExt').onclick = () => edit({ t: 'extend', amt: +$('xAmt').value, vr: $('xVar').value, seed: 1 + Math.floor(Math.random() * 1e9) });
 $('eRev').onclick = () => edit({ t: 'reverse' });
 $('eDel').onclick = () => edit({ t: 'delete' });

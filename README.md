@@ -20,6 +20,9 @@ Open any file in the browser and hear its raw bytes as sound, like Audacity's
   Edits are replayed when you change the import settings.
 - A spectrogram under the waveform (log or linear frequency scale) that follows
   every edit; you can select and seek on it too.
+- **Glitch effects** on the selection: Stutter, Roll (beat-repeat), Shuffle, Chop (rhythmic gate),
+  Crush, Tape stop, Skip (skipping CD) and Wobble, with an amount from 1 to 5. They keep the
+  selection's length, and each press is a new random take.
 - **Extend**: generates new material from the selection (or the whole sound) and adds it right
   after. It cuts the source into pieces (on its beat when it has a steady pulse, short grains
   otherwise) and strings them into a new sequence, following the original order or jumping to
