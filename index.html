@@ -84,6 +84,7 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
 
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:10px;min-width:0}
 .panel h2{margin:0;font-size:15px;font-weight:600}
+.side{display:flex;flex-direction:column;gap:16px;min-width:0}
 .field{display:grid;grid-template-columns:120px minmax(0,1fr);gap:8px;align-items:center}
 .field label{color:var(--muted);font-size:13px}
 .field select,.field input[type=number]{width:100%;border:1px solid var(--line);background:var(--bg);border-radius:6px;padding:5px 7px;font-variant-numeric:tabular-nums}
@@ -161,6 +162,24 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
 </header>
 
 <div class="work">
+ <div class="side">
+  <section class="panel" aria-label="Generate data">
+    <h2>Generate data</h2>
+    <div class="field"><label for="gStyle">Style</label>
+      <select id="gStyle">
+        <option value="mixed" selected>Mixed (like the sample)</option>
+        <option value="tones">Tones</option>
+        <option value="drones">Drones</option>
+        <option value="rhythm">Rhythm</option>
+        <option value="noise">Noise</option>
+      </select></div>
+    <div class="field"><label for="gLen">Length</label>
+      <select id="gLen"><option value="3">about 3 s</option><option value="6" selected>about 6 s</option><option value="12">about 12 s</option><option value="30">about 30 s</option></select></div>
+    <div class="field"><label for="gSeed">Seed</label>
+      <div class="pair"><input type="number" id="gSeed" min="1" max="999999" value="1"><button class="btn" id="gNew" title="Pick a new random seed and generate">New seed</button></div></div>
+    <div class="erow"><button class="btn primary" id="gBtn">Generate</button></div>
+    <p class="hint">Draws a random picture and plays its raw pixels, the way the sample does: vertical stripes turn into pitches, things that change down the picture turn into rhythm. <b>Tones</b> stacks stripes into chords, <b>Drones</b> uses slow gradients, <b>Rhythm</b> repeats bands as a beat, <b>Noise</b> crackles. The same style, length and seed always make the same data.</p>
+  </section>
   <section class="panel" aria-label="Import raw data">
     <h2>Import raw data</h2>
     <div class="field"><label for="enc">Encoding</label>
@@ -198,6 +217,7 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
     <label class="check"><input type="checkbox" id="tame" checked> Float: silence values beyond ±4</label>
     <p class="hint">Settings apply as you change them. Raw data is often dense noise or square waves, which sound far louder than their peak suggests. So the loudest moment is normalized to 0.25 (−12 dB, the most allowed is 0.5), and the average loudness is then capped at −24 dB RMS, which brings harsh noise down further. Without normalizing, values are still clipped to ±1. Random bytes read as floats are mostly tiny or enormous, so one giant value would make the rest silent; the float option drops those.</p>
   </section>
+ </div>
 
   <section class="view" aria-label="Sound">
     <div class="fileinfo">
@@ -924,6 +944,78 @@ function makeSample() {
   load(u, 'sample: raw pixels + page text');
 }
 $('sampleBtn').onclick = makeSample;
+
+/* ---------- generator: a seeded random picture, drawn straight into RGBA bytes (no canvas, so a seed gives
+   the same bytes in every browser). One row of 320 pixels is 1280 bytes, so as 8-bit sound each row is a
+   few milliseconds: horizontal patterns become pitch, changes down the picture become rhythm. ---------- */
+function rng(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+function generateData(style, secs, seed) {
+  const R = rng(seed * 7919 + style.length), ri = (a, b) => a + Math.floor(R() * (b - a + 1)), pick = a => a[Math.floor(R() * a.length)];
+  const total = Math.round(secs * 48000), textShare = style === 'mixed' ? 0.25 : style === 'noise' ? 0.1 : 0;
+  const W = 320, H = Math.max(8, Math.ceil(total * (1 - textShare) / (W * 4))), P = new Uint8Array(W * H * 4);
+  for (let i = 3; i < P.length; i += 4) P[i] = 255; // alpha byte every 4: a buzz under everything, like the sample
+  const col = () => [ri(0, 255), ri(0, 255), ri(0, 255)];
+  const put = (x, y, c, a) => { if (x < 0 || y < 0 || x >= W || y >= H) return; const o = (y * W + x) * 4; for (let k = 0; k < 3; k++) P[o + k] = Math.round(P[o + k] * (1 - a) + c[k] * a); };
+  const box = () => { const x0 = ri(0, W - 8), y0 = ri(0, H - 4); return [x0, y0, ri(x0 + 8, W), ri(y0 + 4, Math.min(H, y0 + Math.max(8, Math.round(H * (0.1 + R() * 0.5)))))]; };
+  const gradient = (x0, y0, x1, y1, c0, c1, vert, a = 1) => { for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const t = vert ? (y - y0) / Math.max(1, y1 - y0 - 1) : (x - x0) / Math.max(1, x1 - x0 - 1); put(x, y, [0, 1, 2].map(k => c0[k] + (c1[k] - c0[k]) * t), a); } };
+  const vstripes = (x0, y0, x1, y1, per, duty, c, a) => { for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if ((x - x0) % per < duty) put(x, y, c, a); };
+  const hstripes = (x0, y0, x1, y1, per, duty, c, a) => { for (let y = y0; y < y1; y++) if ((y - y0) % per < duty) for (let x = x0; x < x1; x++) put(x, y, c, a); };
+  const disc = (cx, cy, r, c, a) => { for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r) put(x, y, c, a); };
+  const checker = (x0, y0, x1, y1, sz, c0, c1) => { for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) put(x, y, ((Math.floor((x - x0) / sz) + Math.floor((y - y0) / sz)) & 1) ? c0 : c1, 1); };
+  const noise = (x0, y0, x1, y1, a) => { for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) put(x, y, col(), a); };
+  const sparks = n => { for (let k = 0; k < n; k++) put(ri(0, W - 1), ri(0, H - 1), [255, 255, 255], R()); };
+  gradient(0, 0, W, H, col(), col(), R() < 0.5);
+  const n = Math.max(2, Math.round(H / 60));
+  if (style === 'mixed') for (let k = 0; k < n + 2; k++) {
+    const [x0, y0, x1, y1] = box(), t = pick(['v', 'v', 'h', 'disc', 'grad', 'check', 'noise']);
+    if (t === 'v') vstripes(x0, y0, x1, y1, ri(2, 24), ri(1, 4), col(), 0.5 + R() * 0.5);
+    else if (t === 'h') hstripes(x0, y0, x1, y1, ri(2, 10), 1, col(), 0.4 + R() * 0.4);
+    else if (t === 'disc') disc(ri(0, W), ri(0, H), ri(10, 70), col(), 1);
+    else if (t === 'grad') gradient(x0, y0, x1, y1, col(), col(), R() < 0.5, 0.8);
+    else if (t === 'check') checker(x0, y0, x1, y1, pick([2, 4, 8, 16]), col(), col());
+    else noise(x0, y0, x1, y1, 0.3);
+  }
+  if (style === 'tones') {
+    let y = 0; while (y < H) { const h = ri(6, 40), layers = ri(1, 3); for (let l = 0; l < layers; l++) vstripes(0, y, W, Math.min(H, y + h), pick([2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32, 40]), ri(1, 3), col(), 0.5 + R() * 0.5); y += h; }
+  }
+  if (style === 'drones') {
+    for (let k = 0; k < n; k++) { const [x0, y0, x1, y1] = box(); gradient(x0, y0, x1, y1, col(), col(), R() < 0.4, 0.5 + R() * 0.4); }
+    for (let k = 0; k < n; k++) disc(ri(0, W), ri(0, H), ri(20, 120), col(), 0.35);
+  }
+  if (style === 'rhythm') {
+    const beat = ri(3, 10), pat = Array.from({ length: pick([4, 8, 16]) }, () => R() < 0.55), c = [col(), col(), col()];
+    for (let y = 0, s = 0; y < H; y += beat, s++) {
+      if (!pat[s % pat.length]) continue;
+      const kind = s % 4 === 0 ? 0 : ri(1, 2);
+      if (kind === 0) checker(0, y, W, Math.min(H, y + beat - 1), pick([4, 8]), c[0], [0, 0, 0]);
+      else vstripes(0, y, W, Math.min(H, y + Math.max(1, beat >> 1)), pick([3, 6, 12]), 1, c[kind], 0.9);
+    }
+  }
+  if (style === 'noise') { for (let k = 0; k < n + 2; k++) { const [x0, y0, x1, y1] = box(); noise(x0, y0, x1, y1, 0.2 + R() * 0.8); } sparks(W * H / 40); }
+  if (style === 'mixed') sparks(W * H / 200);
+  // text tail: seeded pseudo-code and words, like the page source at the end of the sample
+  let txt = new Uint8Array(0);
+  if (textShare) {
+    const words = ['data', 'bend', 'byte', 'glitch', 'signal', 'noise', 'pixel', 'frame', 'buffer', 'phase', 'void', 'return', 'function', 'const', 'loop', '0xFF', 'null', 'header', 'chunk', 'raw', 'sample', 'rate'];
+    const parts = []; let len = 0; const want = Math.round(total * textShare);
+    while (len < want) { const w = R() < 0.15 ? pick(['{', '}', '(', ');', ' = ', '<div>', '</div>', '\n', '\n  ', ' // ', ' => ']) : pick(words) + (R() < 0.3 ? ri(0, 999) : '') + ' '; parts.push(w); len += w.length; }
+    txt = new TextEncoder().encode(parts.join('').slice(0, want));
+  }
+  const out = new Uint8Array(P.length + txt.length); out.set(P, 0); out.set(txt, P.length);
+  return out;
+}
+function runGenerate() {
+  const style = $('gStyle').value, secs = +$('gLen').value, seed = Math.max(1, Math.min(999999, Math.round(+$('gSeed').value) || 1));
+  $('gSeed').value = seed;
+  setStatus('busy', 'Generating');
+  setTimeout(() => {
+    const u = generateData(style, secs, seed);
+    $('enc').value = 'u8'; $('chans').value = '1'; $('offset').value = 0; $('amount').value = 100;
+    load(u, 'generated · ' + style + ' · seed ' + seed);
+  }, 0);
+}
+$('gBtn').onclick = runGenerate;
+$('gNew').onclick = () => { $('gSeed').value = 1 + Math.floor(Math.random() * 999999); runGenerate(); };
 
 /* ---------- editing: ops are stored with positions as fractions, so they replay on any re-import ---------- */
 function stretchSeg(seg, f, mode) {

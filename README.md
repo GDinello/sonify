@@ -3,6 +3,9 @@
 Open any file in the browser and hear its raw bytes as sound, like Audacity's
 *Import Raw Data*. Everything runs locally in the page; nothing is uploaded.
 
+- **Generate data**: draws a seeded random picture (Mixed, Tones, Drones, Rhythm or Noise) and
+  plays its raw pixels, like the built-in sample. Stripes become pitches, changes down the
+  picture become rhythm, and the same style, length and seed always give the same data.
 - Read the bytes as 8, 16, 24 or 32-bit PCM, 32/64-bit float, U-Law or A-Law,
   either byte order, mono or stereo, from any start offset and at any sample rate
   (48 kHz by default).
