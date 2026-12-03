@@ -9,16 +9,16 @@
 <title>Sonify</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=VT323&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=Instrument+Sans:wght@400;500;600&family=DM+Mono:wght@400;500&display=swap">
 <style>
 /* Layout: an import dialog on the left (like a raw-data import), the waveform on an oscilloscope-style screen on the right; stacks on phones. Phosphor green, with magenta only in the glitch split. */
 :root{
   --bg:#e9eee8; --panel:#f5f8f3; --ink:#111913; --muted:#56665a; --line:#c5d1c5;
   --acc:#13803c; --alt:#b5179e; --ok:#13803c; --bad:#b4232c; --warn:#9a6400;
   --code-bg:#f8fbf6; --wave:#13803c; --wave2:#0f766e; --mid:rgba(17,25,19,.13); --grid:rgba(17,25,19,.06);
-  --f-display:"VT323", ui-monospace, "SFMono-Regular", Menlo, monospace;
-  --f-body:"IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --f-mono:"IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --f-display:"Syne", "Instrument Sans", system-ui, sans-serif;
+  --f-body:"Instrument Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono:"DM Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
   --bg:#0b100c; --panel:#121914; --ink:#dde9de; --muted:#8c9e90; --line:#243027;
@@ -38,9 +38,9 @@ button,select,input{font:inherit;color:inherit}
 
 header.top{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;margin-bottom:14px}
 .brand{display:flex;align-items:center;gap:10px}
-h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;margin:0;letter-spacing:.08em;white-space:nowrap;color:var(--acc)}
+h1{font-family:var(--f-display);font-weight:800;font-size:34px;line-height:1;margin:0;letter-spacing:-.01em;white-space:nowrap;color:var(--acc)}
 /* glitch logo: RGB split that widens with the sound's loudness (--amp, 0..1), sliced copies, jitter */
-.glitch{--amp:0;position:relative;display:inline-block;overflow:visible;width:calc(6ch + .5em);
+.glitch{--amp:0;position:relative;display:inline-block;overflow:visible;
   text-shadow:calc(-2px - var(--amp) * 10px) 0 0 color-mix(in srgb,var(--alt) 70%,transparent),calc(2px + var(--amp) * 8px) 0 0 color-mix(in srgb,var(--ink) 30%,transparent),0 0 calc(6px + var(--amp) * 14px) color-mix(in srgb,var(--acc) 45%,transparent)}
 .glitch::before,.glitch::after{content:attr(data-text);position:absolute;left:0;top:0;width:100%;pointer-events:none;opacity:0;text-shadow:none}
 .glitch::before{color:var(--alt)}
@@ -83,7 +83,7 @@ h1{font-family:var(--f-display);font-weight:400;font-size:40px;line-height:1;mar
 @media (max-width:860px){.work{grid-template-columns:minmax(0,1fr)}.view{order:-1}}
 
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:10px;min-width:0}
-.panel h2{margin:0;font-size:15px;font-weight:600}
+.panel h2{margin:0;font-family:var(--f-display);font-size:17px;font-weight:700;letter-spacing:-.01em}
 details.panel{display:block}
 details.panel>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;margin:-2px 0;border-radius:4px}
 details.panel>summary::-webkit-details-marker{display:none}
@@ -559,7 +559,7 @@ function buildSpec() {
   ictx.putImageData(img, 0, 0);
   // frequency labels
   const dpr = window.devicePixelRatio || 1;
-  ictx.font = (10 * dpr) + 'px "IBM Plex Mono", ui-monospace, monospace'; ictx.textAlign = 'right'; ictx.textBaseline = 'middle';
+  ictx.font = (10 * dpr) + 'px "DM Mono", ui-monospace, monospace'; ictx.textAlign = 'right'; ictx.textBaseline = 'middle';
   const marks = specLog ? [50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000] : [0.25, 0.5, 0.75].map(k => Math.round(nyq * k / 100) * 100);
   let lastY = -1e9;
   for (const f of [...marks].reverse()) {
@@ -1524,6 +1524,9 @@ function logoLevel() {
 }
 function logoQuiet() { lvl = 0; logos.forEach(([el]) => { el.style.setProperty('--amp', 0); el.style.translate = ''; }); $('brand').classList.remove('loud'); restore(); }
 
+
+// the logo's width is fixed once the font has loaded, so the glitching letters don't shove the rest of the header around
+(document.fonts ? document.fonts.ready : Promise.resolve()).then(() => { document.querySelectorAll('#logo').forEach(el => { el.style.minWidth = Math.ceil(el.getBoundingClientRect().width) + 'px'; }); });
 addEventListener('resize', draw);
 document.querySelectorAll('details.fold').forEach(d => {
   try { const v = localStorage.getItem('sonify-open-' + d.id); if (v !== null) d.open = v === '1'; } catch (e) {}
