@@ -114,3 +114,21 @@ for (let fx = 0; fx < 8; fx++) for (const amount of [0, 50, 100]) {
 }
 for (const [s, n, i] of results) console.log(s, n.padEnd(48), i || '');
 const fails = results.filter((r) => r[0] === 'FAIL').length; console.log(fails ? fails + ' FAILED' : 'all ' + results.length + ' checks passed'); process.exitCode = fails ? 1 : 0;
+
+// ---- the pictures: they paint for every effect, and the draggable ones set their control
+{
+  const vm = require('vm'), dev = require('./tidy.js').load(__dirname + '/../Sonify Glitch.amxd'), pics = {}, res = [];
+  dev.boxes.map((q) => q.box).filter((b) => b.maxclass === 'v8ui' && /^face_/.test(b.varname)).forEach((b) => { pics[b.varname.slice(5)] = b; });
+  const face = (role) => { const out = [], mg = new Proxy({ size: pics[role].presentation_rect.slice(2) }, { get: (t, k) => (k in t ? t[k] : k === 'text_measure' ? (s) => [s.length * 4, 7] : () => {}) });
+    const ctx = { mgraphics: mg, outlet: (o, ...m) => out.push(m), arrayfromargs: (a) => [].slice.call(a), Math, String };
+    vm.createContext(ctx); vm.runInContext(pics[role].textfile.text, ctx); const say = (n, ...a) => { ctx.messagename = n; ctx.anything(...a); }; return { ctx, out, say }; };
+  let bad = '';
+  for (const role of Object.keys(pics)) for (let fx = 0; fx < 8; fx++) for (const amount of [0, 50, 100]) for (const on of [0, 1]) { const f = face(role); try { f.say('fx', fx); f.say('amount', amount); f.say('on', on); f.say('dice', 1); f.ctx.paint(); } catch (e) { bad = role + ' fx ' + fx + ': ' + e.message; } }
+  res.push([bad ? 'FAIL' : 'ok  ', Object.keys(pics).length + ' pictures paint for every effect, amount and state', bad]);
+  const A = face('amount'); A.say('amount', 50); A.ctx.onclick(10, 30); A.ctx.ondrag(10 + 163 * 0.2, 30, 1); A.ctx.ondblclick();
+  res.push([A.out[0][0] === 70 && A.out[1][0] === 50 ? 'ok  ' : 'FAIL', 'amount: dragging right adds, double-click resets', A.out.map((m) => m[0]).join(' → ')]);
+  const C = face('chance'); C.say('chance', 25); C.ctx.onclick(40, 10); C.ctx.ondrag(40, 10 - 83 * 0.5, 1);
+  res.push([C.out[0][0] === 75 ? 'ok  ' : 'FAIL', 'chance: dragging up adds', C.out.map((m) => m[0]).join(' ')]);
+  for (const [s, n, i] of res) console.log(s, n.padEnd(48), i || '');
+  if (res.some((r) => r[0] === 'FAIL')) process.exitCode = 1;
+}

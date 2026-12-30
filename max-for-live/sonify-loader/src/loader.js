@@ -1,18 +1,18 @@
 // SONIFY LOADER script: reads any file's raw bytes as sound, the way the Sonify web app does, and cuts it into slices.
 // In:  file <path> (from the drop zone or the saved set); snd <name> and cuts <name> (the device's two buffer~s);
 //      enc, order, chans, offset, rate, length, slices, cut (the panel's controls).
-// Out 0: a status line for the panel ("set ...").
+// Out 0: news for the pictures: status <text>, file <name> <kind> <seconds>, bytes (8 at the offset), filesize,
+//        overview (64 levels over the whole file), wave (120 heights), marks (slice starts, 0..1), padwave (8 heights per pad).
 // Out 1: settings for the gen~: frames, nslices, brate.
-// Out 2: the picture: "wave" + 120 heights, then "marks" + where each slice starts (0..1).
 // Safety, as in the web app: DC offset removed, peak at 0.25, average level capped at -24 dB, floats beyond 4 silenced,
 // 10 ms fades at both ends. Loading happens in the background, so it never touches the audio timing.
-autowatch = 1; inlets = 1; outlets = 3;
+autowatch = 1; inlets = 1; outlets = 2;
 
 var ENC = ['u8', 's8', 's16', 's24', 's32', 'f32', 'f64', 'ulaw', 'alaw'];   // the order of the Encoding menu
 var BPS = { u8: 1, s8: 1, s16: 2, s24: 3, s32: 4, f32: 4, f64: 8, ulaw: 1, alaw: 1 };
 var SLICES = [4, 8, 16, 32];                                                  // the order of the Slices tab
 var S = { path: '', snd: '', cuts: '', enc: 2, le: 1, nch: 1, offset: 0, rate: 48000, length: 30, slices: 16, hits: 1 };
-var mono = null, frames = 0, task = null, cutTask = null;
+var mono = null, frames = 0, task = null, cutTask = null, lastPath = '';
 
 // µ-law and A-law tables (the telephone encodings), values about -1..1
 var ULAW = [], ALAW = [];
@@ -48,11 +48,11 @@ function recut() { if (!cutTask) cutTask = new Task(slice, this); cutTask.cancel
 function load() {
   if (!S.path || !S.snd || !S.cuts) return;
   var f = new File(S.path, 'read');
-  if (!f.isopen) { outlet(0, 'set', 'Cannot open that file'); return; }
+  if (!f.isopen) { outlet(0, 'status', 'Cannot open that file'); return; }
   var size = f.eof, encName = ENC[S.enc] || 'u8', bps = BPS[encName], frame = bps * S.nch;
   var off = Math.min(size, S.offset), want = Math.floor(S.length * S.rate);
   var n = Math.min(want, Math.floor((size - off) / frame));
-  if (n < 64) { f.close(); outlet(0, 'set', 'Not enough data after the offset'); return; }
+  if (n < 64) { f.close(); outlet(0, 'status', 'Not enough data after the offset: lower Offset'); return; }
   // read only what is needed, in pieces
   var u = new Uint8Array(n * frame), got = 0, head = [];
   f.position = off;
@@ -62,7 +62,11 @@ function load() {
     for (var k = 0; k < part.length; k++) u[got + k] = part[k];
     got += part.length;
   }
-  f.position = 0; head = f.readbytes(Math.min(16, size)) || []; f.close();
+  f.position = 0; head = f.readbytes(Math.min(16, size)) || [];
+  if (S.path !== lastPath) { lastPath = S.path; overview(f, size); }   // once per file: the whole file at a glance
+  f.close();
+  outlet(0, 'filesize', size);
+  outlet(0, ['bytes'].concat(Array.prototype.slice.call(u.subarray(0, 8))));
   n = Math.floor(got / frame);
   var ch = decode(u, n, encName, S.le === 1, S.nch);
   tame(ch, n);
@@ -73,7 +77,8 @@ function load() {
   outlet(1, 'frames', n); outlet(1, 'brate', S.rate);
   picture();
   slice();
-  outlet(0, 'set', what(head) + ' · ' + (n / S.rate).toFixed(1) + ' s' + (n >= want ? ' (Length reached)' : ''));
+  outlet(0, 'file', S.path.split(/[\/:]/).pop(), what(head), +(n / S.rate).toFixed(1));
+  outlet(0, 'status', n >= want ? 'Length reached: raise it for more' : 'read to the end of the file');
 }
 
 // every encoding gives values of about -1..1
@@ -151,7 +156,26 @@ function slice() {
   b.poke(1, 0, all);
   outlet(1, 'nslices', N);
   var marks = []; for (i = 0; i < N; i++) marks.push(all[i] / len);
-  outlet(2, ['marks'].concat(marks));
+  outlet(0, ['marks'].concat(marks));
+  // 8 heights for each of the first 16 slices, for the pads
+  var pw = ['padwave'];
+  for (i = 0; i < 16; i++) {
+    var a = i < N ? all[i] : 0, z = i < N ? all[i + 1] : 0;
+    for (var k = 0; k < 8; k++) { var m = 0, p0 = Math.floor(a + (z - a) * k / 8), p1 = Math.floor(a + (z - a) * (k + 1) / 8); for (var j = p0; j < p1; j += 4) if (Math.abs(mono[j]) > m) m = Math.abs(mono[j]); pw.push(Math.min(1, m * 4)); }
+  }
+  outlet(0, pw);
+}
+
+// 64 levels across the whole file, from small samples of its bytes: how busy each part is
+function overview(f, size) {
+  var out = ['overview'];
+  for (var i = 0; i < 64; i++) {
+    f.position = Math.floor(i * Math.max(0, size - 64) / 64);
+    var b = f.readbytes(Math.min(64, size)) || [], d = 0;
+    for (var k = 1; k < b.length; k++) d += Math.abs(b[k] - b[k - 1]);
+    out.push(Math.min(1, d / Math.max(1, b.length - 1) / 96));
+  }
+  outlet(0, out);
 }
 
 // where the energy jumps: the starts of hits, loudest first, at least 40 ms apart
@@ -180,7 +204,7 @@ function picture() {
     for (var i = a; i < z; i++) if (Math.abs(mono[i]) > m) m = Math.abs(mono[i]);
     out.push(Math.min(1, m * 4));                     // the peak is 0.25, so 4x fills the height
   }
-  outlet(2, out);
+  outlet(0, out);
 }
 
 // what kind of file it is, from its first bytes

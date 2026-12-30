@@ -9,17 +9,22 @@ web app reads them. The sound is cut into slices that you play from MIDI notes, 
 
 | Section | Control | What it does |
 |---|---|---|
-| File | **Drop zone** | Drop any file: a picture, a PDF, a program, a ZIP. The set remembers it. |
-| | Picture | The waveform, a pink line where each slice starts, the sounding slice lit in green. |
-| Read | **Encoding** | u8, s8, s16, s24, s32, f32, f64, µ-law, A-law (default s16, as in the web app). |
-| | **Order / Channels** | Little or big-endian; mono or stereo. |
-| | **Offset** | Where reading starts, in bytes. Drag it to scrub through the file. |
-| | **Rate / Length** | Samples per second (default 48000); the most seconds to read (default 30). |
-| | **Reload** | Reads the file again. |
-| Pads | **Slices** | 4, 8, 16 or 32. C1 plays the first, each key up the next; they repeat up and down the keyboard. |
-| | **Cut** | Hits cuts where the sound jumps up (the web app's pad rule); Even cuts equal pieces. |
-| | **Play** | Shot plays the whole slice; Gate stops on release; Loop repeats while held. |
+| File | **Drop zone** | Drop any file anywhere on the picture: a photo, a PDF, a program, a ZIP. The set remembers it. |
+| | Picture | The file's first bytes, name and kind; the waveform with a pink line where each slice starts; under it a keyboard strip showing which key plays which slice; the sounding slice lit green. |
+| | **Slices / Cut** | 4, 8, 16 or 32 slices; cut at the Hits (where the sound jumps up) or Even. |
+| Read | Bytes → numbers | The first 8 bytes at the offset, and the numbers the encoding makes of them. |
+| | **Encoding** | unsigned 8 · signed 8, 16, 24, 32 · float 32, 64 · µ-law · A-law (default signed 16, as in the web app). |
+| | **LE / BE, 1CH / 2CH** | Byte order; mono or stereo. |
+| | Where in the file | The whole file as a bar, the part that is read in pink. Click or drag it to move the offset. |
+| | **Offset / Length** | Where reading starts, in bytes (drag to scrub); the most seconds to read (default 30). |
+| | **Rate / Reload** | Samples per second (default 48000); read the file again. |
+| Pads | Pads | 16 pads with a picture of each slice, numbered from the bottom left. Click one to hear it; the sounding one is lit. |
+| | **Shot / Gate / Loop** | Shot plays the whole slice; Gate stops on release; Loop repeats while held. |
 | | **Pitch / Level / Rev** | Semitones (±24), loudness in dB, backwards. |
+
+C1 plays the first slice and each key up plays the next; they repeat up and down the keyboard.
+The pictures are drawn by `src/face.js`, one script told which part to draw. The real Live controls stay underneath
+or beside them, so mapping, automation and saved sets work as usual.
 
 It plays one slice at a time: a new note crossfades from the old one in a few milliseconds, so fast rolls don't click.
 
@@ -29,7 +34,7 @@ silenced, and 10 ms fades at both ends. The output has a soft limiter. Changing 
 background, without touching the audio timing.
 
 ## Tested
-`src/test.js` runs the script and the gen~ code from the built device, with stand-ins for Max's File and buffer~: 32 checks.
+`src/test.js` runs the script and the gen~ code from the built device, with stand-ins for Max's File and buffer~: 35 checks, plus 7 for the pictures (each paints; dragging the window sets the offset; pads play and release their notes).
 - **Decoding:** a 16-bit sine decodes back to the same sine, and 54 reads of real files in every encoding never give NaN, a
   peak above 0.25, or an average above −24 dB.
 - **Slicing:** Hits cuts within 64 samples of each burst.
@@ -38,16 +43,16 @@ background, without touching the audio timing.
 
 **Not yet run in Live.** It is the first instrument built with these tools, so please check first that Live loads it as an
 instrument, then:
-1. Drop a PNG or PDF on it and play C1 to D#2: each key should play a different slice, and the picture should light it up.
-2. Drag Offset slowly: the sound (and picture) should change as it reloads.
+1. Drop a PNG or PDF on it and play C1 to D#2, or click the pads: each should play a different slice and light up.
+2. Drag across Where in the file: the sound and the pictures should change as it reloads.
 
 Two parts depend on Max details I couldn't check here: the gen~ finding its buffers by message (`snd <name>`), and the
-drop zone sending the file's path. If you hear nothing at all after dropping a file, tell me what the status line under
-the picture says.
+drop zone sending the file's path. The drop zone is made see-through so the picture shows behind it; if Live still draws a box there, tell me. If you hear
+nothing after dropping a file, tell me what the two lines at the bottom left of the File section say.
 
 ## Files
 - `Sonify Loader.amxd`: the device.
 - `src/loader.js`: reads and decodes the file (inside the device; double-click it in Max to read it).
-- `src/player.genexpr`: the slice player. `src/wave.js`: the picture.
+- `src/player.genexpr`: the slice player. `src/face.js`: the panel's pictures.
 - `src/build.js`: writes the device. `src/tidy.js`: the layout tools. `src/test.js`: the tests.
-- `panel.png`, `patch.png`: drawings of the panel and the patch (not screenshots from Live).
+- `panel.png`: the panel with a file loaded, drawn by its own picture code in a browser (Live's own numbers and tabs drawn roughly); `patch.png`: a drawing of the patch. Not screenshots from Live.

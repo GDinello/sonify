@@ -57,7 +57,10 @@ const rmsOf = (a) => Math.sqrt(a.reduce((t, v) => t + v * v, 0) / a.length), pea
   ok('peak never above 0.25', peak <= 0.2501, 'peak ' + peak.toFixed(3));
   ok('average never above -24 dB', 20 * Math.log10(worst) <= -23.9, (20 * Math.log10(worst)).toFixed(1) + ' dB at worst');
   const w = world(); w.send('enc', 0); w.send('file', path.join(__dirname, '../panel.png'));
-  ok('status names the file type', /^PNG image/.test(w.last('set')[1][1]), w.last('set')[1][1]);
+  ok('the pictures get the name and kind', w.last('file')[1][1] === 'panel.png' && w.last('file')[1][2] === 'PNG image', w.last('file')[1].slice(1).join(' · '));
+  ok('and the first 8 bytes and the file size', w.last('bytes')[1].length === 9 && w.last('bytes')[1][1] === 0x89 && w.last('filesize')[1][1] === fs.statSync(path.join(__dirname, '../panel.png')).size);
+  ok('an overview of 64 levels', w.last('overview')[1].length === 65);
+  ok('8 heights for each of 16 pads', w.last('padwave')[1].length === 129);
   ok('the picture gets 120 heights', w.last('wave')[1].length === 121);
 }
 // 3. length, offset and slices
@@ -65,7 +68,7 @@ const rmsOf = (a) => Math.sqrt(a.reduce((t, v) => t + v * v, 0) / a.length), pea
   const big = Buffer.alloc(SR * 4 * 2); for (let i = 0; i < big.length; i++) big[i] = (i * 7919) & 255;
   const f = raw('noise.raw', big), w = world(); w.send('length', 1); w.send('file', f);
   ok('Length caps the reading', w.bufs.snd.ch[0].length === SR, w.bufs.snd.ch[0].length + ' frames for 1 s');
-  w.send('offset', big.length + 10); ok('offset past the end says so', /Not enough/.test(w.last('set')[1][1]));
+  w.send('offset', big.length + 10); ok('offset past the end says so', /Not enough/.test(w.last('status')[1][1]));
   w.send('offset', 0); w.send('cut', 1); w.send('slices', 1); // 8 even slices
   const c = [...w.bufs.cuts.ch[0]], widths = c.slice(1).map((v, i) => v - c[i]);
   ok('Even: 8 equal slices', c.length === 9 && Math.max(...widths) - Math.min(...widths) <= 1, widths.join(' '));
@@ -145,3 +148,17 @@ function player(n = SR * 2, slices = 4) {
 for (const [s, n, i] of results) console.log(s, n.padEnd(58), i);
 const fails = results.filter((r) => r[0] === 'FAIL').length; console.log(fails ? fails + ' FAILED' : 'all ' + results.length + ' checks passed'); process.exitCode = fails ? 1 : 0;
 fs.rmSync(tmp, { recursive: true });
+
+// ---- the clickable pictures
+{
+  const pics = {}; boxes.filter((b) => b.maxclass === 'v8ui' && /^face_/.test(b.varname)).forEach((b) => { pics[b.varname.slice(5)] = b; });
+  const face = (role) => { const out = [], mg = new Proxy({ size: pics[role].presentation_rect.slice(2) }, { get: (t, k) => (k in t ? t[k] : k === 'text_measure' ? (s) => [s.length * 4, 7] : () => {}) });
+    const ctx = { mgraphics: mg, outlet: (o, ...m) => out.push(m), arrayfromargs: (a) => [].slice.call(a), DataView, ArrayBuffer, Math, isFinite, String };
+    vm.createContext(ctx); vm.runInContext(pics[role].textfile.text, ctx); const say = (n, ...a) => { ctx.messagename = n; ctx.anything(...a); }; return { ctx, out, say }; };
+  const W = face('window'); W.say('filesize', 100000); W.ctx.onclick(76, 20); W.ctx.ondrag(114, 20, 1);
+  ok('window: click and drag set the offset', W.out[0][0] === 50000 && W.out[1][0] === 75000, W.out.map((m) => m[0]).join(' → '));
+  const P = face('pads'); P.ctx.onclick(5, 90); P.ctx.ondrag(5, 90, 0); P.ctx.onclick(120, 2);
+  ok('pads: bottom left plays C1 and lets go; top right is pad 16', P.out[0].join() === 'pad,36,100' && P.out[1].join() === 'pad,36,0' && P.out[2].join() === 'pad,51,100', P.out.map((m) => m.join(' ')).join(' / '));
+  for (const role of Object.keys(pics)) { const f = face(role); let err = ''; try { f.say('lit', 3); f.say('slices', 3); f.ctx.paint(); } catch (e) { err = e.message; } ok('picture "' + role + '" paints', !err, err); }
+  for (const [s, n, i] of results.slice(-7)) console.log(s, n.padEnd(58), i);
+}
