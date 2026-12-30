@@ -72,6 +72,13 @@ h1{font-family:var(--f-display);font-weight:800;font-size:34px;line-height:1;mar
 .btn.rec.on{background:var(--bad);border-color:var(--bad);color:#fff;font-variant-numeric:tabular-nums}
 .btn.rec.on::before{background:#fff;border-radius:2px}
 #recSrc{border:1px solid var(--line);background:var(--panel);border-radius:6px;padding:6px 8px}
+.takes{display:flex;flex-direction:column;gap:6px}
+.takes:empty::before{content:"No takes yet.";color:var(--muted);font-size:13px}
+.take{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:6px;padding:4px 6px 4px 10px;background:var(--bg)}
+.take.cur{border-color:var(--acc)}
+.take b{font-weight:500;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.take span{font-family:var(--f-mono);font-size:12px;color:var(--muted)}
+.take .btn{padding:3px 9px}
 #fmt{border:1px solid var(--line);background:var(--bg);border-radius:6px;padding:6px 8px}
 .exp-h{margin:0 6px 0 0}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -368,7 +375,26 @@ details.panel>summary:hover h2{color:var(--acc)}
         </select>
         <button class="btn hot" id="saveBtn">Export .wav</button>
       </div>
-      <p class="hint" id="expHint">Saves the sound as it is now, with your edits and the gain.</p>
+      <div class="erow">
+        <label class="check"><input type="checkbox" id="xSel"> selection only</label>
+        <label class="check" title="Cut at zero crossings with tiny fades, so the file loops without a click"><input type="checkbox" id="xLoop"> loop-ready</label>
+        <label class="check" title="Adds the Rhythm tempo to the file name, e.g. my-loop-120bpm.wav"><input type="checkbox" id="xBpm"> tempo in name</label>
+      </div>
+      <p class="hint" id="expHint">Saves the sound as it is now, with your edits and the gain. For Ableton: select a loop, tick loop-ready and tempo in name, and drop the file into Live.</p>
+      </div>
+    </details>
+    <details class="panel fold" id="pSes" open>
+      <summary><h2>Session</h2></summary>
+      <div class="pbody">
+        <div class="erow">
+          <button class="btn" id="takeBtn" title="Keep the sound as it is now, to come back to it later">Save take</button>
+          <span class="sep"></span>
+          <button class="btn" id="projSave" title="Save the source, every setting, every edit and all takes in one project file">Save project</button>
+          <button class="btn" id="projOpen" title="Open a project file saved from Sonify">Open project…</button>
+          <input type="file" id="projIn" accept=".json,application/json" hidden>
+        </div>
+        <div class="takes" id="takes"></div>
+        <p class="hint">Takes keep versions side by side: each one remembers its file, settings and edits. A project file keeps all of it, so you can carry on later or on another device. Sonify also remembers your last session in this browser and opens it again next time; Sample starts fresh.</p>
       </div>
     </details>
     <div class="stats">
@@ -496,7 +522,7 @@ function decode() {
   for (const op of S.ops) applyOp(op);
   setStatus('ok', capped ? 'Cut to the first 10 minutes' : 'Ready');
   if (capped) toast('That is a long sound. Import kept the first 10 minutes of samples; raise the start offset to hear later parts.');
-  updateStats(); draw(); updateEdit();
+  updateStats(); draw(); updateEdit(); scheduleAutosave();
 }
 function getRate() { return Math.min(384000, Math.max(3000, Math.round(+$('rate').value || 48000))); }
 
@@ -838,7 +864,7 @@ function UG() { return 10 ** ((+$('gain').value || 0) / 20); }
 function gainChanged() {
   const db = +$('gain').value; $('gainDb').textContent = (db > 0 ? '+' : db < 0 ? '−' : '') + Math.abs(db).toFixed(1) + ' dB';
   if (P.gainNode && P.ctx) { const gn = P.gainNode.gain; gn.cancelScheduledValues(P.ctx.currentTime); gn.setTargetAtTime(UG(), P.ctx.currentTime, 0.02); }
-  updateStats(); if (!P.src) drawFrame();
+  updateStats(); if (!P.src) drawFrame(); scheduleAutosave();
 }
 $('gain').addEventListener('input', gainChanged);
 $('gain').addEventListener('dblclick', () => { $('gain').value = 0; gainChanged(); });
@@ -1068,9 +1094,86 @@ async function receiveHandoff() {
   return true;
 }
 
+/* ---------- session: takes, project files, and remembering the last session in this browser ---------- */
+const SETTINGS = ['enc', 'endian', 'chans', 'offset', 'amount', 'rate', 'norm', 'target', 'cap', 'capDb', 'dc', 'fade', 'tame', 'gain'];
+const clone = o => JSON.parse(JSON.stringify(o));
+function getState(name) {
+  const settings = {}; SETTINGS.forEach(id => { const e = $(id); settings[id] = e.type === 'checkbox' ? e.checked : e.value; });
+  return { name: name || S.name, file: S.name, bytes: S.bytes, settings, ops: clone(S.ops), dur: S.chans[0] ? S.chans[0].length / S.rate : 0 };
+}
+function restoreState(st) {
+  stop(false);
+  SETTINGS.forEach(id => { const e = $(id), v = st.settings[id]; if (v === undefined) return; if (e.type === 'checkbox') e.checked = v; else e.value = v; });
+  gainChanged();
+  S.bytes = st.bytes; S.name = st.file; S.ops = clone(st.ops || []); S.sel = null; S.view = [0, 1];
+  $('fname').textContent = S.name; $('fsize').textContent = fmtBytes(S.bytes.length); $('ftype').textContent = sniff(S.bytes);
+  decode();
+}
+const TAKES = []; let curTake = -1;
+function renderTakes() {
+  const el = $('takes'); el.textContent = '';
+  TAKES.forEach((t, i) => {
+    const row = document.createElement('div'); row.className = 'take' + (i === curTake ? ' cur' : '');
+    const b = document.createElement('b'); b.textContent = t.name; const d = document.createElement('span'); d.textContent = fmtTime(t.dur) + (t.ops.length ? ' · ' + t.ops.length + ' edits' : '');
+    const open = document.createElement('button'); open.className = 'btn'; open.textContent = i === curTake ? 'Open again' : 'Open';
+    open.onclick = () => { curTake = i; restoreState(TAKES[i]); renderTakes(); toast('Opened ' + TAKES[i].name + '.'); };
+    const x = document.createElement('button'); x.className = 'btn'; x.textContent = '×'; x.setAttribute('aria-label', 'Remove ' + t.name);
+    x.onclick = () => { TAKES.splice(i, 1); if (curTake === i) curTake = -1; else if (curTake > i) curTake--; renderTakes(); scheduleAutosave(); };
+    row.append(b, d, open, x); el.appendChild(row);
+  });
+}
+$('takeBtn').onclick = () => {
+  if (!S.bytes || S.recording) return;
+  const st = getState('Take ' + (TAKES.length + 1) + ' · ' + S.name.replace(/^generated · /, '').slice(0, 40));
+  TAKES.push(st); curTake = TAKES.length - 1; renderTakes(); scheduleAutosave(); toast('Saved ' + st.name + '.');
+};
+// project file: one JSON with each source file once (base64), every take and the current state
+const b64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
+const unb64 = t => { const s = atob(t), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
+function packSession(forFile) {
+  const files = [], ref = st => { let k = files.findIndex(f => f.bytes === st.bytes); if (k < 0) { files.push({ bytes: st.bytes }); k = files.length - 1; } return Object.assign({}, st, { bytes: undefined, file_id: k }); };
+  const cur = S.bytes ? ref(getState()) : null, takes = TAKES.map(ref);
+  return { sonifyProject: 1, saved: new Date().toISOString(), current: cur, takes, curTake, files: files.map(f => forFile ? b64(f.bytes) : f.bytes) };
+}
+function unpackSession(p) {
+  const files = p.files.map(f => typeof f === 'string' ? unb64(f) : f), full = st => Object.assign({}, st, { bytes: files[st.file_id] });
+  TAKES.length = 0; (p.takes || []).forEach(t => TAKES.push(full(t))); curTake = p.curTake ?? -1;
+  renderTakes(); if (p.current) restoreState(full(p.current));
+}
+$('projSave').onclick = () => {
+  if (!S.bytes) return;
+  const json = JSON.stringify(packSession(true)), name = S.name.replace(/^sample:.*/, 'sample').replace(/\.[^.]+$/, '').replace(/[^\w.-]+/g, '_') + '.sonify.json';
+  saveFile(new Blob([json], { type: 'application/json' }), name, false);
+};
+$('projOpen').onclick = () => $('projIn').click();
+async function openProject(f) {
+  try { const p = JSON.parse(await f.text()); if (!p.sonifyProject) throw 0; unpackSession(p); toast('Opened the project ' + (f.name || '') + '.'); return true; }
+  catch (e) { toast('That isn’t a Sonify project file.'); return false; }
+}
+$('projIn').onchange = e => { const f = e.target.files[0]; if (f) openProject(f); e.target.value = ''; };
+// the last session lives in this browser's storage and opens again next time
+const SESSION_DB = { open: () => new Promise((ok, no) => { const r = indexedDB.open('sonify-session', 1); r.onupgradeneeded = () => r.result.createObjectStore('s'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }) };
+let autoT = 0, restoring = false;
+function scheduleAutosave() {
+  if (restoring || S.recording || !S.bytes || !('indexedDB' in window)) return;
+  clearTimeout(autoT); autoT = setTimeout(async () => {
+    try { const db = await SESSION_DB.open(), data = packSession(false); await new Promise((ok, no) => { const tx = db.transaction('s', 'readwrite'); tx.objectStore('s').put(data, 'last'); tx.oncomplete = ok; tx.onerror = () => no(tx.error); }); db.close(); } catch (e) {}
+  }, 1500);
+}
+async function resumeSession() {
+  if (!('indexedDB' in window)) return false;
+  try {
+    const db = await SESSION_DB.open(), p = await new Promise(ok => { const g = db.transaction('s').objectStore('s').get('last'); g.onsuccess = () => ok(g.result); g.onerror = () => ok(null); }); db.close();
+    if (!p || !p.current) return false;
+    restoring = true; unpackSession(p); restoring = false;
+    toast('Picked up where you left off: ' + p.current.name + '. Sample starts fresh.');
+    return true;
+  } catch (e) { restoring = false; return false; }
+}
+
 function load(u8, name) {
   stop(false);
-  S.bytes = u8; S.name = name; S.ops = []; S.sel = null; S.view = [0, 1];
+  S.bytes = u8; S.name = name; S.ops = []; S.sel = null; S.view = [0, 1]; curTake = -1; renderTakes();
   $('fname').textContent = name;
   $('fsize').textContent = fmtBytes(u8.length);
   const kind = sniff(u8); $('ftype').textContent = kind;
@@ -1080,6 +1183,7 @@ function load(u8, name) {
 }
 async function openFile(f) {
   setStatus('busy', 'Reading');
+  if (/\.json$/i.test(f.name || '') && f.size < 300e6) { const head = await f.slice(0, 64).text(); if (head.includes('sonifyProject')) { await openProject(f); return; } }
   try { load(new Uint8Array(await f.arrayBuffer()), f.name || 'file'); }
   catch (e) { setStatus('bad', 'Could not read that file'); toast('That file could not be read. Try a smaller one.'); }
 }
@@ -1556,6 +1660,7 @@ function edit(op) {
 }
 function selRegion() { const d = S.chans[0].length / S.rate; return [S.sel[0] * d, S.sel[1] * d]; }
 function updateEdit() {
+  scheduleAutosave();
   const has = !!S.chans.length, d = has ? S.chans[0].length / S.rate : 0;
   $('selInfo').textContent = !has ? '' : S.sel
     ? 'Selected ' + fmtTime(S.sel[0] * d) + ' – ' + fmtTime(S.sel[1] * d) + ' · ' + ((S.sel[1] - S.sel[0]) * d).toFixed(2) + ' s'
@@ -1590,8 +1695,8 @@ addEventListener('keydown', e => {
 });
 
 /* ---------- export: WAV (16/24-bit PCM, 32-bit float) or MP3 ---------- */
-function wav(kind) {
-  const G = UG(), nch = S.chans.length, len = S.chans[0].length, bps = kind === 'wav24' ? 3 : kind === 'wavf' ? 4 : 2;
+function wav(kind, src = S.chans) {
+  const G = UG(), nch = src.length, len = src[0].length, bps = kind === 'wav24' ? 3 : kind === 'wavf' ? 4 : 2;
   const bytes = len * nch * bps, buf = new ArrayBuffer(44 + bytes), dv = new DataView(buf);
   const w4 = (o, s) => { for (let i = 0; i < 4; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
   w4(0, 'RIFF'); dv.setUint32(4, 36 + bytes, true); w4(8, 'WAVE'); w4(12, 'fmt ');
@@ -1600,7 +1705,7 @@ function wav(kind) {
   w4(36, 'data'); dv.setUint32(40, bytes, true);
   let p = 44;
   for (let i = 0; i < len; i++) for (let c = 0; c < nch; c++) {
-    const v = Math.max(-1, Math.min(1, S.chans[c][i] * G));
+    const v = Math.max(-1, Math.min(1, src[c][i] * G));
     if (bps === 2) { dv.setInt16(p, Math.max(-32768, Math.min(32767, Math.round(v * 32767))), true); p += 2; }
     else if (bps === 3) { const x = Math.max(-8388608, Math.min(8388607, Math.round(v * 8388607))); dv.setUint8(p, x & 255); dv.setUint8(p + 1, (x >> 8) & 255); dv.setUint8(p + 2, (x >> 16) & 255); p += 3; }
     else { dv.setFloat32(p, v, true); p += 4; }
@@ -1627,10 +1732,10 @@ function resample(ch, from, to) {
   for (let i = 0; i < n; i++) { const x = i * k, a = Math.floor(x), f = x - a; out[i] = (ch[a] || 0) * (1 - f) + (ch[Math.min(ch.length - 1, a + 1)] || 0) * f; }
   return out;
 }
-async function mp3(kbps) {
+async function mp3(kbps, src = S.chans) {
   const lame = await loadLame();
   const rate = MP3_RATES.find(r => r >= S.rate) || 48000; // MP3 only allows these rates
-  const chans = S.chans.map(ch => resample(ch, S.rate, rate));
+  const chans = src.map(ch => resample(ch, S.rate, rate));
   const nch = chans.length, len = chans[0].length;
   const G = UG();
   const pcm = chans.map(ch => { const o = new Int16Array(len); for (let i = 0; i < len; i++) o[i] = Math.max(-32768, Math.min(32767, Math.round(ch[i] * G * 32767))); return o; });
@@ -1674,21 +1779,29 @@ if (window.claude?.use) window.claude.use('downloads').then(d => { downloads = d
 $('saveBtn').onclick = async () => {
   if (!S.chans.length) { toast('Nothing to export yet.'); return; }
   const kind = $('fmt').value, ext = fmtExt(), btn = $('saveBtn');
-  const base = S.name.replace(/^sample:.*/, 'sample').replace(/\.[^.]+$/, '').replace(/[^\w.-]+/g, '_') + '-' + $('enc').value;
+  let src = S.chans;
+  if ($('xSel').checked && S.sel) { const len = S.chans[0].length, a = Math.round(S.sel[0] * len), b = Math.round(S.sel[1] * len); src = S.chans.map(ch => ch.slice(a, b)); }
+  if ($('xLoop').checked) src = loopReady(src);
+  const tempo = $('xBpm').checked ? '-' + (Math.round(+$('rzBpm').value) || 120) + 'bpm' : '';
+  const base = S.name.replace(/^sample:.*/, 'sample').replace(/\.[^.]+$/, '').replace(/[^\w.-]+/g, '_') + '-' + $('enc').value + tempo;
   let data, fname;
   btn.disabled = true;
   try {
     if (ext === 'mp3') {
       setStatus('busy', 'Encoding MP3');
-      const r = await mp3(+kind.split('-')[1]);
+      const r = await mp3(+kind.split('-')[1], src);
       data = r.blob; fname = base + '-' + r.rate + '.mp3';
       if (r.rate !== S.rate) toast('MP3 can’t store ' + S.rate + ' Hz, so this file was resampled to ' + r.rate + ' Hz.');
-    } else { data = wav(kind); fname = base + '-' + S.rate + '.wav'; }
+    } else { data = wav(kind, src); fname = base + '-' + S.rate + '.wav'; }
   } catch (e) {
     btn.disabled = false; setStatus('bad', 'MP3 encoder didn’t load');
     toast('The MP3 encoder couldn’t load. Check your connection, or export as WAV.'); return;
   }
   btn.disabled = false; setStatus('ok', 'Ready');
+  saveFile(data, fname, true);
+};
+/* one way out for every file: a normal download on a website; inside Claude, the platform's save (audio goes in a zip there) */
+async function saveFile(data, fname, zipIt) {
   if (!downloads) {
     if (!window.claude) {
       const u = URL.createObjectURL(data), a = document.createElement('a');
@@ -1697,10 +1810,9 @@ $('saveBtn').onclick = async () => {
     }
     toast('Saving isn’t available in this view.'); return;
   }
-  setStatus('busy', 'Zipping'); btn.disabled = true;
-  const zname = fname.replace(/\.(wav|mp3)$/, '') + '.zip';
-  let zip; try { zip = await zipOne(fname, data); } finally { btn.disabled = false; setStatus('ok', 'Ready'); }
-  try { await downloads.save({ filename: zname, data: zip }); toast('Saved ' + zname + '. Unzip it to get ' + fname + '.'); }
+  let outName = fname, out = data;
+  if (zipIt) { setStatus('busy', 'Zipping'); outName = fname.replace(/\.(wav|mp3)$/, '') + '.zip'; try { out = await zipOne(fname, data); } finally { setStatus('ok', 'Ready'); } }
+  try { await downloads.save({ filename: outName, data: out }); toast('Saved ' + outName + (zipIt ? '. Unzip it to get ' + fname + '.' : '.')); }
   catch (err) {
     const code = err?.code; if (code === 'declined') return;
     toast(code === 'rate_limited' ? 'A save is already waiting for you. Try again in a moment.'
@@ -1709,7 +1821,16 @@ $('saveBtn').onclick = async () => {
       : code === 'extension_not_enabled' ? 'ZIP files can’t be saved in this view, so the audio can’t be exported here.'
       : 'Couldn’t save the file here (' + (code || 'unknown error') + ').');
   }
-};
+}
+/* loop-ready: trim both ends to the nearest zero crossing (rising, in the first channel) and fade 5 ms, so it loops without a click */
+function loopReady(chs) {
+  const ch = chs[0], n = ch.length, look = Math.min(Math.floor(n / 4), Math.round(S.rate * 0.02));
+  let a = 0, b = n;
+  for (let i = 1; i < look; i++) if (ch[i - 1] <= 0 && ch[i] > 0) { a = i; break; }
+  for (let i = n - 1; i > n - look; i--) if (ch[i - 1] <= 0 && ch[i] > 0) { b = i; break; }
+  const f = Math.min(Math.round(S.rate * 0.005), Math.floor((b - a) / 4));
+  return chs.map(c => { const o = c.slice(a, b); for (let i = 0; i < f; i++) { const g = i / f; o[i] *= g; o[o.length - 1 - i] *= g; } return o; });
+}
 
 /* ---------- glitch logo: random byte bursts, and it shakes with the sound while playing ---------- */
 const GL = '€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ¡¢£¤¥¦§¨©ª«¬®¯°±²³´µ¶·¸¹º»¼½¾¿ÆÐ×ØÞßæðøþ';
@@ -1765,7 +1886,7 @@ $('sizeBtn').onclick = e => { e.stopPropagation(); const on = !$('stage').classL
 try { if (localStorage.getItem('sonify-tall') === '1') setTall(true); } catch (err) {}
 try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw); } catch (e) {}
 new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-receiveHandoff().then(ok => { if (!ok) makeSample(); });
+receiveHandoff().then(async ok => { if (!ok && !(await resumeSession())) makeSample(); });
 })();
 </script>
 
