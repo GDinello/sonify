@@ -79,6 +79,15 @@ h1{font-family:var(--f-display);font-weight:800;font-size:34px;line-height:1;mar
 .take b{font-weight:500;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .take span{font-family:var(--f-mono);font-size:12px;color:var(--muted)}
 .take .btn{padding:3px 9px}
+.pads{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:6px}
+@media (max-width:600px){.pads{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.pad{position:relative;aspect-ratio:1;border:1px solid var(--line);border-radius:8px;background:var(--code-bg);color:var(--muted);font:12px/1 var(--f-mono);display:flex;align-items:flex-end;padding:7px;cursor:pointer;touch-action:manipulation;user-select:none;-webkit-user-select:none;overflow:hidden}
+.pad i{position:absolute;inset:auto 0 0 0;background:color-mix(in srgb,var(--acc) 22%,transparent);pointer-events:none}
+.pad .k{position:absolute;top:6px;right:7px;opacity:.65}
+.pad.hit{background:var(--acc);color:var(--bg);border-color:var(--acc)}
+.pad:focus-visible{outline:2px solid var(--acc)}
+.btn.nudge{padding:4px 9px;font-family:var(--f-mono)}
+#offFine{flex:1 1 auto;accent-color:var(--acc)}
 #fmt{border:1px solid var(--line);background:var(--bg);border-radius:6px;padding:6px 8px}
 .exp-h{margin:0 6px 0 0}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -215,6 +224,8 @@ details.panel>summary:hover h2{color:var(--acc)}
       <select id="chans"><option value="1" selected>1 (mono)</option><option value="2">2 (stereo)</option></select></div>
     <div class="field"><label for="offset">Start offset</label>
       <div class="pair"><input type="number" id="offset" min="0" value="0" step="1"><span class="unit">bytes</span></div></div>
+    <div class="field"><label for="offFine">Scrub offset</label>
+      <div class="pair"><button class="btn nudge" id="offDn" title="One byte back" aria-label="One byte back">‹</button><input type="range" id="offFine" min="0" max="2048" step="1" value="0" title="Drag while a loop plays to hear the bytes re-read live"><button class="btn nudge" id="offUp" title="One byte forward" aria-label="One byte forward">›</button></div></div>
     <div class="field"><label for="amount">Amount to import</label>
       <div class="pair"><input type="number" id="amount" min="1" max="100" value="100" step="1"><span class="unit">%</span></div></div>
     <div class="field"><label for="rate">Sample rate</label>
@@ -254,6 +265,7 @@ details.panel>summary:hover h2{color:var(--acc)}
         <button id="tSelect" data-tool="select" aria-pressed="true" title="Drag to select, click to play">Select</button>
         <button id="tErase" data-tool="erase" aria-pressed="false" title="Paint on the spectrogram to remove those frequencies">Erase</button>
         <button id="tBoost" data-tool="boost" aria-pressed="false" title="Paint on the spectrogram to make those frequencies louder (up to +12 dB)">Boost</button>
+        <button id="tScrub" data-tool="scrub" aria-pressed="false" title="Hold and drag on the spectrogram to play tiny grains there: up is faster and higher, down slower and lower">Scrub</button>
         <button id="tAdd" data-tool="add" aria-pressed="false" title="Paint new tones onto the spectrogram: a stroke sweeping up becomes a rising tone">Paint tones</button>
       </div>
       <label for="bSize">brush <input type="range" id="bSize" min="4" max="60" value="16"></label>
@@ -273,6 +285,20 @@ details.panel>summary:hover h2{color:var(--acc)}
       </div>
       <span class="pill busy" id="status">Loading</span>
     </div>
+    <details class="panel fold" id="pPads" open>
+      <summary><h2>Pads</h2></summary>
+      <div class="pbody">
+        <div class="erow">
+          <label for="padN">slices <select id="padN"><option value="8">8</option><option value="16" selected>16</option></select></label>
+          <label for="padMode">cut <select id="padMode"><option value="hits" selected>at the hits</option><option value="even">evenly</option></select></label>
+          <button class="btn rec" id="padRec" title="Play the pads, then stop: what you played becomes a new sound">Record pattern</button>
+          <button class="btn" id="midiBtn" hidden title="Play the pads from a MIDI keyboard or pad controller">Connect MIDI</button>
+          <span class="unit" id="midiInfo"></span>
+        </div>
+        <div class="pads" id="pads" role="group" aria-label="Slice pads"></div>
+        <p class="hint">Tap a pad, or press 1–8 and Q–I on a keyboard. MIDI notes from C1 (36) play pads 1–16. The pads cut the selection, or the whole sound when nothing is selected. Record pattern turns what you play into a new sound; the sound before it is kept as a take.</p>
+      </div>
+    </details>
     <details class="panel fold" id="pGen" open>
       <summary><h2>Generate data</h2></summary>
       <div class="pbody">
@@ -537,7 +563,7 @@ function decode() {
   for (const op of S.ops) applyOp(op);
   setStatus('ok', capped ? 'Cut to the first 10 minutes' : 'Ready');
   if (capped) toast('That is a long sound. Import kept the first 10 minutes of samples; raise the start offset to hear later parts.');
-  updateStats(); draw(); updateEdit(); scheduleAutosave();
+  updateStats(); draw(); updateEdit(); scheduleAutosave(); syncFine(); padLevels();
 }
 function getRate() { return Math.min(384000, Math.max(3000, Math.round(+$('rate').value || 48000))); }
 
@@ -556,6 +582,7 @@ const cv = $('wave'), g = cv.getContext('2d');
 let peaks = null; // cached min/max per pixel column
 function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
 function draw() {
+  BUFC.src = null; PADS.key = '';
   const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
   const sw = Math.round(sc.clientWidth * dpr), sh = Math.round(sc.clientHeight * dpr);
@@ -709,7 +736,7 @@ function applySpectral(op) {
   specImg._src = null; // the samples changed in place, so the spectrogram must be rebuilt
 }
 function setTool(t) {
-  SP.tool = t; ['select', 'erase', 'boost', 'add'].forEach(n => $('t' + n[0].toUpperCase() + n.slice(1)).setAttribute('aria-pressed', n === t));
+  SP.tool = t; ['select', 'erase', 'boost', 'add', 'scrub'].forEach(n => $('t' + n[0].toUpperCase() + n.slice(1)).setAttribute('aria-pressed', n === t));
   $('stage').classList.toggle('painting', t !== 'select'); SP.hover = null; drawSpecFrame();
 }
 document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool));
@@ -717,9 +744,18 @@ function specPt(e) {
   const r = sc.getBoundingClientRect(), x = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
   return { x, y, r };
 }
+const SCRUB = { on: false, x: 0, y: 0.5, timer: 0 };
+function scrubGrain() { // one short grain at the pointer: across = where in the sound, up/down = speed and pitch (×0.5 … ×2)
+  if (!SCRUB.on || !S.chans.length) return;
+  const ctx = ensureCtx(), buf = wholeBuffer(), t = ctx.currentTime, dur = buf.duration, pos = (S.view[0] + SCRUB.x * (S.view[1] - S.view[0])) * dur;
+  const src = ctx.createBufferSource(), g = ctx.createGain(); src.buffer = buf; src.playbackRate.value = 2 ** ((0.5 - SCRUB.y) * 2);
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.8, t + 0.02); g.gain.linearRampToValueAtTime(0, t + 0.09);
+  src.connect(g); g.connect(P.gainNode); src.start(t, Math.max(0, Math.min(dur - 0.1, pos + (Math.random() - 0.5) * 0.01)), 0.1);
+}
 sc.addEventListener('pointerdown', e => {
   if (SP.tool === 'select' || !S.chans.length || e.button > 0) return;
   e.stopPropagation(); e.preventDefault(); sc.setPointerCapture(e.pointerId);
+  if (SP.tool === 'scrub') { stop(true); const { x, y } = specPt(e); Object.assign(SCRUB, { on: true, x, y }); scrubGrain(); clearInterval(SCRUB.timer); SCRUB.timer = setInterval(scrubGrain, 30); return; }
   const { x, y, r } = specPt(e), rad = +$('bSize').value;
   const nyq = S.rate / 2;
   SP.stroke = { mode: SP.tool, amt: +$('bAmt').value / 100, log: specLog, fminR: Math.min(0.5, 20 / nyq),
@@ -734,10 +770,12 @@ function addStrokePt(x, y) {
 sc.addEventListener('pointermove', e => {
   if (SP.tool === 'select') return;
   const { x, y } = specPt(e); SP.hover = [x, y];
+  if (SCRUB.on) { SCRUB.x = x; SCRUB.y = y; drawSpecFrame(); return; }
   if (SP.stroke) addStrokePt(x, y); else drawSpecFrame();
 });
 sc.addEventListener('pointerleave', () => { SP.hover = null; if (!SP.stroke) drawSpecFrame(); });
 const endStroke = () => {
+  if (SCRUB.on) { SCRUB.on = false; clearInterval(SCRUB.timer); return; }
   const st = SP.stroke; if (!st) return; SP.stroke = null;
   if (!st.pts.length) return;
   const op = { t: 'spectral', mode: st.mode, amt: st.amt, log: st.log, fminR: st.fminR, rt: st.rt, ru: st.ru, pts: st.pts };
@@ -750,7 +788,7 @@ const endStroke = () => {
   }, 0);
 };
 sc.addEventListener('pointerup', endStroke);
-sc.addEventListener('pointercancel', () => { SP.stroke = null; drawSpecFrame(); });
+sc.addEventListener('pointercancel', () => { SP.stroke = null; SCRUB.on = false; clearInterval(SCRUB.timer); drawSpecFrame(); });
 
 function drawSpecFrame() {
   const W = sc.width, H = sc.height, dpr = window.devicePixelRatio || 1;
@@ -919,13 +957,24 @@ function stop(keep) {
   cancelAnimationFrame(P.raf); $('playBtn').textContent = 'Play'; drawFrame(); updateTime(); logoQuiet();
   if (keepAlive && !keep) keepAlive.pause();
 }
+function ensureCtx() {
+  unmuteIOS();
+  if (!P.ctx) { P.ctx = new (window.AudioContext || window.webkitAudioContext)(); P.gainNode = P.ctx.createGain(); P.gainNode.gain.value = UG(); const sh = P.ctx.createWaveShaper(); sh.curve = new Float32Array([-1, 0, 1]); P.gainNode.connect(sh); sh.connect(P.ctx.destination); }
+  if (P.ctx.state === 'suspended') P.ctx.resume();
+  return P.ctx;
+}
+const BUFC = { src: null, buf: null };
+function wholeBuffer() { // the whole sound as one AudioBuffer, for pads and scrubbing (rebuilt after any change)
+  const ctx = ensureCtx(), len = S.chans[0].length;
+  if (BUFC.src === S.chans[0] && BUFC.len === len && BUFC.rate === S.rate && BUFC.buf) return BUFC.buf;
+  const buf = ctx.createBuffer(S.chans.length, len, S.rate); S.chans.forEach((ch, c) => buf.copyToChannel(ch, c));
+  Object.assign(BUFC, { src: S.chans[0], len, rate: S.rate, buf }); return buf;
+}
 function play(from, region) {
   if (!S.chans.length) { toast('Open a file first.'); return; }
   stop(true);
   try {
-    unmuteIOS();
-    if (!P.ctx) { P.ctx = new (window.AudioContext || window.webkitAudioContext)(); P.gainNode = P.ctx.createGain(); const sh = P.ctx.createWaveShaper(); sh.curve = new Float32Array([-1, 0, 1]); P.gainNode.connect(sh); sh.connect(P.ctx.destination); }
-    if (P.ctx.state === 'suspended') P.ctx.resume();
+    ensureCtx();
     const len = S.chans[0].length;
     const buf = P.ctx.createBuffer(S.chans.length, len, S.rate);
     S.chans.forEach((ch, c) => buf.copyToChannel(ch, c));
@@ -946,6 +995,86 @@ function play(from, region) {
 }
 $('playBtn').onclick = () => P.src ? stop(true) : play();
 $('stopBtn').onclick = () => stop(false);
+
+/* ---------- slice pads: cut the selection (or the whole sound) into 8 or 16 slices, at the hits or evenly, and play them ---------- */
+const PADS = { key: '', slices: [], voices: [], rec: null };
+const PAD_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i'];
+function padSlices() {
+  const n = +$('padN').value, mode = $('padMode').value, len = S.chans[0]?.length || 0; if (!len) return [];
+  const [fa, fb] = S.sel || [0, 1], a = Math.round(fa * len), b = Math.max(a + n * 64, Math.round(fb * len));
+  const key = [S.chans[0] && len, a, b, n, mode].join('|'); if (key === PADS.key) return PADS.slices;
+  let cuts = [];
+  if (mode === 'hits') {
+    const mono = S.chans.length > 1 ? S.chans[0].subarray(a, b).map((v, i) => (v + S.chans[1][a + i]) / 2) : S.chans[0].subarray(a, b);
+    cuts = findOnsets(mono, S.rate).slice(0, n - 1).map(x => a + x).filter(x => x > a + 256).sort((x, y) => x - y);
+  }
+  while (cuts.length < n - 1) { // fill up evenly where there aren't enough hits
+    const edges = [a, ...cuts, b]; let gi = 0, gw = 0; for (let i = 0; i < edges.length - 1; i++) if (edges[i + 1] - edges[i] > gw) { gw = edges[i + 1] - edges[i]; gi = i; }
+    cuts.push(Math.round(edges[gi] + gw / 2)); cuts.sort((x, y) => x - y);
+  }
+  const edges = [a, ...cuts, Math.min(len, b)];
+  PADS.slices = edges.slice(0, -1).map((x, i) => [x, edges[i + 1]]); PADS.key = key; return PADS.slices;
+}
+function renderPads() {
+  const n = +$('padN').value, el = $('pads'); el.textContent = '';
+  for (let i = 0; i < n; i++) {
+    const b = document.createElement('button'); b.className = 'pad'; b.type = 'button'; b.dataset.i = i;
+    b.innerHTML = '<i></i><span>' + (i + 1) + '</span><span class="k">' + PAD_KEYS[i].toUpperCase() + '</span>';
+    b.addEventListener('pointerdown', e => { e.preventDefault(); hitPad(i, 1); });
+    b.addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); hitPad(i, 1); } });
+    el.appendChild(b);
+  }
+  padLevels();
+}
+function padLevels() { // a small level bar on each pad, so you can see which slices hold sound
+  const sl = padSlices(), ch = S.chans[0]; if (!ch) return;
+  const lv = sl.map(([a, b]) => { let m = 0; for (let i = a; i < b; i += 16) m = Math.max(m, Math.abs(ch[i])); return m; }), top = Math.max(1e-6, ...lv);
+  document.querySelectorAll('.pad i').forEach((el, i) => { el.style.height = Math.round((lv[i] || 0) / top * 100) + '%'; });
+}
+$('padN').onchange = () => { PADS.key = ''; renderPads(); };
+$('padMode').onchange = () => { PADS.key = ''; padLevels(); };
+function hitPad(i, vel) {
+  if (!S.chans.length || S.recording) return;
+  const sl = padSlices()[i]; if (!sl) return;
+  const ctx = ensureCtx(), buf = wholeBuffer(), t = ctx.currentTime;
+  try { PADS.voices[i]?.stop(); } catch (e) {} // a pad cuts its own previous hit, like a drum machine
+  const src = ctx.createBufferSource(), g = ctx.createGain(); src.buffer = buf;
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(Math.max(0.2, vel), t + 0.003);
+  src.connect(g); g.connect(P.gainNode); src.start(t, sl[0] / S.rate, (sl[1] - sl[0]) / S.rate); PADS.voices[i] = src;
+  const el = document.querySelector('.pad[data-i="' + i + '"]'); if (el) { el.classList.add('hit'); setTimeout(() => el.classList.remove('hit'), 110); }
+  if (PADS.rec) PADS.rec.hits.push([performance.now() - PADS.rec.t0, i, vel]);
+}
+addEventListener('keydown', e => {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+  const i = PAD_KEYS.indexOf(e.key.toLowerCase()); if (i < 0 || i >= +$('padN').value) return;
+  e.preventDefault(); hitPad(i, 1);
+});
+$('padRec').onclick = () => {
+  const btn = $('padRec');
+  if (!PADS.rec) { if (!S.chans.length) return; PADS.rec = { t0: performance.now(), hits: [], slices: padSlices().slice() }; btn.classList.add('on'); btn.textContent = 'Stop pattern'; toast('Recording what you play on the pads. Press Stop pattern when you’re done.'); return; }
+  const rec = PADS.rec; PADS.rec = null; btn.classList.remove('on'); btn.textContent = 'Record pattern';
+  if (!rec.hits.length) { toast('Nothing was played, so there’s nothing to keep.'); return; }
+  // render: each hit plays its slice until the slice ends or the same pad is hit again
+  const SR = S.rate, t0 = rec.hits[0][0], hits = rec.hits.map(([t, i, v]) => [Math.round((t - t0) / 1000 * SR), i, v]);
+  const end = Math.max(...hits.map(([p, i]) => p + rec.slices[i][1] - rec.slices[i][0])), outs = S.chans.map(() => new Float32Array(end + 1));
+  hits.forEach(([p, i, v], h) => {
+    const [a, b] = rec.slices[i], next = hits.slice(h + 1).find(x => x[1] === i), n = Math.min(b - a, next ? next[0] - p : Infinity), f = Math.min(96, n >> 2);
+    S.chans.forEach((ch, c) => { for (let j = 0; j < n; j++) outs[c][p + j] += ch[a + j] * v * Math.min(1, j / 96, (n - j) / Math.max(1, f)); });
+  });
+  let pk = 0; for (const o of outs) for (const v of o) pk = Math.max(pk, Math.abs(v)); if (pk > 0.95) outs.forEach(o => { for (let j = 0; j < o.length; j++) o[j] *= 0.95 / pk; });
+  TAKES.push(getState('Before pads · ' + S.name.slice(0, 40))); renderTakes();
+  $('enc').value = 's16'; $('endian').value = 'le'; $('chans').value = String(outs.length); $('offset').value = 44; $('amount').value = 100; $('rate').value = SR;
+  load(pcmWav(outs, SR), 'pad pattern.wav');
+  toast('Your pad pattern is now the sound (' + hits.length + ' hits). The sound before it is saved as a take.');
+};
+if (navigator.requestMIDIAccess && !window.claude) $('midiBtn').hidden = false;
+$('midiBtn').onclick = async () => {
+  try {
+    const acc = await navigator.requestMIDIAccess();
+    const hook = () => { const names = []; acc.inputs.forEach(inp => { names.push(inp.name); inp.onmidimessage = m => { const [st, note, vel] = m.data; if ((st & 0xF0) === 0x90 && vel > 0 && note >= 36 && note < 52) hitPad(note - 36, vel / 127); }; }); $('midiInfo').textContent = names.length ? 'MIDI: ' + names.join(', ') : 'no MIDI device found'; };
+    hook(); acc.onstatechange = hook;
+  } catch (e) { toast('MIDI isn’t available: ' + (e.message || e.name)); }
+};
 function UG() { return 10 ** ((+$('gain').value || 0) / 20); }
 function gainChanged() {
   const db = +$('gain').value; $('gainDb').textContent = (db > 0 ? '+' : db < 0 ? '−' : '') + Math.abs(db).toFixed(1) + ' dB';
@@ -982,13 +1111,18 @@ let dt = 0;
 function changed() {
   clearTimeout(dt); setStatus('busy', 'Decoding');
   dt = setTimeout(() => {
-    const wasPlaying = !!P.src, at = playPos(), oldRate = S.rate;
+    const wasPlaying = !!P.src, at = playPos(), oldRate = S.rate, looped = !!P.region;
     stop(true); decode();
     const len = S.chans[0]?.length || 0;
     if (P.paused * S.rate >= len) P.paused = 0;
-    if (wasPlaying && len) play(at * oldRate / S.rate);
-  }, 120);
+    if (wasPlaying && len) { if (looped && S.sel) play(0, selRegion()); else play(at * oldRate / S.rate); } // a looping selection keeps looping while you scrub
+  }, 60);
 }
+const syncFine = () => { const f = $('offFine'); f.max = Math.max(1, Math.min(4096, (S.bytes?.length || 2) - 1)); f.value = Math.min(+f.max, +$('offset').value || 0); };
+$('offFine').addEventListener('input', () => { $('offset').value = $('offFine').value; changed(); });
+$('offset').addEventListener('input', syncFine);
+const nudge = d => { $('offset').value = Math.max(0, Math.min((S.bytes?.length || 1) - 1, (+$('offset').value || 0) + d)); syncFine(); changed(); };
+$('offDn').onclick = () => nudge(-1); $('offUp').onclick = () => nudge(1);
 ['enc', 'endian', 'chans', 'offset', 'amount', 'rate', 'norm', 'target', 'cap', 'capDb', 'dc', 'fade', 'tame'].forEach(id => {
   $(id).addEventListener('input', changed); $(id).addEventListener('change', changed);
 });
@@ -2048,6 +2182,7 @@ $('sizeBtn').onclick = e => { e.stopPropagation(); const on = !$('stage').classL
 try { if (localStorage.getItem('sonify-tall') === '1') setTall(true); } catch (err) {}
 try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw); } catch (e) {}
 new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+renderPads();
 receiveHandoff().then(async ok => { if (!ok && !(await resumeSession())) makeSample(); });
 })();
 </script>

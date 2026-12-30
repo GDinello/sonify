@@ -3,6 +3,12 @@
 Open any file in the browser and hear its raw bytes as sound, like Audacity's
 *Import Raw Data*. Everything runs locally in the page; nothing is uploaded.
 
+- **Pads**: cut the selection (or the whole sound) into 8 or 16 slices, at the hits or evenly,
+  and play them by tapping, with keys 1–8 and Q–I, or from a MIDI controller (C1 upwards).
+  **Record pattern** turns what you play into a new sound and keeps the old one as a take.
+- **Scrub**: hold and drag on the spectrogram to play tiny grains (up = faster and higher).
+- **Scrub offset**: a fine offset slider and one-byte nudges that re-read the bytes live while
+  a loop plays.
 - **Generate data**: draws a seeded random picture (Mixed, Tones, Drones or Noise) and
   plays its raw pixels, like the built-in sample. Stripes become pitches, changes down the
   picture become rhythm. **Rhythm** chops random picture bytes into gated slices, CD-skip stutters,
