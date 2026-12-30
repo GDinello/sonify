@@ -159,6 +159,7 @@ details.panel>summary:hover h2{color:var(--acc)}
 .erow label{display:flex;gap:6px;align-items:center;color:var(--muted);font-size:13px}
 .btn.x{font-family:var(--f-mono);min-width:46px}
 .erow input[type=range]{width:90px;accent-color:var(--acc)}
+#rzBpm{width:70px;border:1px solid var(--line);background:var(--bg);border-radius:6px;padding:5px 7px;font-variant-numeric:tabular-nums}
 #selInfo{color:var(--muted)}
 .drop{position:fixed;inset:0;z-index:50;display:grid;place-items:center;background:color-mix(in srgb,var(--bg) 80%,transparent);
   border:3px dashed var(--acc);font-family:var(--f-display);font-size:28px;color:var(--acc)}
@@ -303,6 +304,25 @@ details.panel>summary:hover h2{color:var(--acc)}
         <span class="lbl">Shrink</span>
         <button class="btn x" data-f="0.5">÷2</button><button class="btn x" data-f="0.25">÷4</button><button class="btn x" data-f="0.1">÷10</button>
       </div>
+      <div class="erow" role="group" aria-label="Presets">
+        <span class="lbl">Presets</span>
+        <button class="btn" data-preset="radio" title="Narrow band like a cheap speaker, crushed, with static, cutting in and out">Broken radio</button>
+        <button class="btn" data-preset="cdskip" title="Sticks and stutters on hits, lightly crushed">CD skip</button>
+        <button class="btn" data-preset="tape" title="Warped, muffled tape that grinds to a halt">Tape death</button>
+        <button class="btn" data-preset="beat" title="A DJ-style roll plus stutters">Beat repeat</button>
+        <button class="btn" data-preset="cutup" title="Sliced, shuffled, partly reversed, with gaps">Cut-up</button>
+        <button class="btn" data-preset="datarot" title="Flipped bits and byte-swapped patches, like a corrupted file">Data rot</button>
+        <button class="btn" data-preset="frozen" title="Stretched into a slowly wavering granular drone (makes it longer)">Frozen</button>
+        <button class="btn primary" data-preset="surprise" title="A random mix of two or three effects">Surprise me</button>
+      </div>
+      <div class="erow" role="group" aria-label="Rhythmize">
+        <span class="lbl">Rhythm</span>
+        <label for="rzBpm">tempo <input type="number" id="rzBpm" min="40" max="300" step="1" value="120"> BPM</label>
+        <label for="rzHits" title="Long, sparse pulses (1) to short, dense hits (5)">hits <input type="range" id="rzHits" min="1" max="5" value="3"></label>
+        <label for="rzChop" title="How often a hit re-triggers an earlier slice or jumps elsewhere in the selection">chop <input type="range" id="rzChop" min="0" max="5" value="2"></label>
+        <label for="rzGl" title="How often a single hit gets reversed, ratcheted, crushed, pitched or stuttered">glitch <input type="range" id="rzGl" min="0" max="5" value="1"></label>
+        <button class="btn" id="rzBtn" title="Turn the selection (a drone, a note, a voice) into a beat at this tempo">Rhythmize</button>
+      </div>
       <div class="erow" role="group" aria-label="Glitch effects">
         <span class="lbl">Glitch</span>
         <button class="btn" data-fx="stutter" title="Catch a few short moments inside the selection and repeat them">Stutter</button>
@@ -330,7 +350,7 @@ details.panel>summary:hover h2{color:var(--acc)}
         <button class="btn" id="eClear">Clear all edits</button>
         <span class="unit" id="editCount"></span>
       </div>
-      <p class="hint">Glitch effects keep the selection's length, so the timing around it stays put; amount goes from subtle (1) to wrecked (5), and each press is a new random take. Extend cuts the selection (or the whole sound) into pieces, on its beat when it has one, and strings them into a new sequence placed right after it; each press makes a different take. Erase and Boost paint straight onto the spectrogram: each stroke is one edit, and Undo takes it back. Each tool here works on the selection, or on the whole sound when nothing is selected. Delete removes the selection; Crop keeps only the selection. After a stretch the new, longer part stays selected, so you can stack them. Edits survive changes to the import settings: they're replayed on the new reading of the file.</p>
+      <p class="hint">Rhythmize cuts the selection into a 16-step beat at the tempo you set: hits sets how short and dense the pattern is, chop how often hits re-trigger earlier slices or jump elsewhere, glitch how often single hits get reversed, ratcheted, crushed, pitched or stuttered. Presets chain several effects in one press and follow the Glitch amount; one Undo takes the whole preset back. Glitch effects keep the selection's length, so the timing around it stays put; amount goes from subtle (1) to wrecked (5), and each press is a new random take. Extend cuts the selection (or the whole sound) into pieces, on its beat when it has one, and strings them into a new sequence placed right after it; each press makes a different take. Erase and Boost paint straight onto the spectrogram: each stroke is one edit, and Undo takes it back. Each tool here works on the selection, or on the whole sound when nothing is selected. Delete removes the selection; Crop keeps only the selection. After a stretch the new, longer part stays selected, so you can stack them. Edits survive changes to the import settings: they're replayed on the new reading of the file.</p>
       </div>
     </details>
     <details class="panel fold" id="pExp" open>
@@ -722,7 +742,7 @@ function drawFrame() {
     g.fillStyle = css('--acc'); g.globalAlpha = 0.16; g.fillRect(x0, 0, x1 - x0, H);
     g.globalAlpha = 1; g.fillRect(x0, 0, Math.max(1, dpr), H); g.fillRect(x1 - Math.max(1, dpr), 0, Math.max(1, dpr), H);
   }
-  const lane = H / n, cols = [css('--wave'), css('--wave2')], ug = UG(); let clipped = false;
+  const lane = H / n, cols = [css('--wave'), css('--wave2')], ug = S.recording ? 1 : UG(); let clipped = false; // while recording, show the raw input level
   for (let c = 0; c < n; c++) {
     const top = c * lane, mid = top + lane / 2, amp = lane / 2 - 6 * dpr;
     g.fillStyle = css('--mid');
@@ -914,7 +934,7 @@ if (CAN_REC) {
   $('recGrp').hidden = false;
   if (navigator.mediaDevices.getDisplayMedia && !matchMedia('(pointer: coarse)').matches) $('recSrc').hidden = false;
 }
-const REC = { on: false, stream: null, ctx: null, nodes: [], bufs: [[], []], len: 0, rate: 48000, t0: 0, timer: 0 };
+const REC = { on: false, stream: null, ctx: null, nodes: [], bufs: [[], []], len: 0, rate: 48000, t0: 0, timer: 0, live: null };
 const REC_MAX_S = 300;
 function pcmWav(chans, rate) {
   const nch = chans.length, len = chans[0].length, bytes = len * nch * 2, out = new Uint8Array(44 + bytes), dv = new DataView(out.buffer);
@@ -947,23 +967,30 @@ async function startRec() {
   if (ctx.state === 'suspended') await ctx.resume();
   const node = ctx.createMediaStreamSource(stream), proc = ctx.createScriptProcessor(4096, 2, 2), mute = ctx.createGain();
   mute.gain.value = 0; // the processor must be connected to run, but nothing should be heard
-  Object.assign(REC, { on: true, stream, ctx, nodes: [node, proc, mute], bufs: [[], []], len: 0, rate: ctx.sampleRate, t0: performance.now() });
+  Object.assign(REC, { on: true, stream, ctx, nodes: [node, proc, mute], bufs: [[], []], len: 0, rate: ctx.sampleRate, t0: performance.now(), live: new Float32Array(ctx.sampleRate * 10) });
+  S.ops = []; S.sel = null; S.view = [0, 1]; S.recording = true; $('fname').textContent = 'recording…'; $('fsize').textContent = ''; $('ftype').textContent = 'live input';
   proc.onaudioprocess = e => {
     if (!REC.on) return;
     for (let c = 0; c < 2; c++) REC.bufs[c].push(new Float32Array(e.inputBuffer.getChannelData(Math.min(c, e.inputBuffer.numberOfChannels - 1))));
+    const d0 = e.inputBuffer.getChannelData(0), need = REC.len + d0.length; // one growing buffer for the live view
+    if (need > REC.live.length) { const g = new Float32Array(Math.max(need, REC.live.length * 2)); g.set(REC.live.subarray(0, REC.len)); REC.live = g; }
+    REC.live.set(d0, REC.len);
     REC.len += e.inputBuffer.length;
     if (REC.len >= REC.rate * REC_MAX_S) stopRec();
   };
   node.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
   stream.getAudioTracks().forEach(t => t.addEventListener('ended', () => { if (REC.on) stopRec(); }));
   const btn = $('recBtn'); btn.classList.add('on'); $('recSrc').disabled = true;
-  const tick = () => { btn.textContent = 'Stop ' + fmtTime(REC.len / REC.rate); };
+  const tick = () => {
+    btn.textContent = 'Stop ' + fmtTime(REC.len / REC.rate);
+    if (REC.len > 0) { S.chans = [REC.live.subarray(0, REC.len)]; S.rate = REC.rate; draw(); updateTime(); $('sDur').textContent = fmtTime(REC.len / REC.rate); } // the waveform and spectrogram fill in as it records
+  };
   tick(); REC.timer = setInterval(tick, 200);
   setStatus('busy', 'Recording');
 }
 function stopRec() {
   if (!REC.on) return;
-  REC.on = false; clearInterval(REC.timer);
+  REC.on = false; S.recording = false; clearInterval(REC.timer);
   try { REC.nodes.forEach(n => n.disconnect()); } catch (e) {}
   REC.stream.getTracks().forEach(t => t.stop());
   try { REC.ctx.close(); } catch (e) {}
@@ -1198,6 +1225,7 @@ function runGenerate() {
     $('enc').value = 'u8'; $('chans').value = '1'; $('offset').value = 0; $('amount').value = 100;
     const tempo = style === 'rhythm' ? ' · ' + generateData.lastBpm + ' bpm' : '';
     if (style === 'rhythm' && !bpm) $('gBpm').placeholder = 'random (last ' + generateData.lastBpm + ')';
+    if (style === 'rhythm') $('rzBpm').value = generateData.lastBpm;
     load(u, 'generated · ' + style + tempo + ' · seed ' + seed);
   }, 0);
 }
@@ -1350,14 +1378,16 @@ function glitchFx(seg, op) {
       break;
     }
     case 'skip': { // a skipping CD that sticks on hits: short loops, sometimes jumping back
-      const pRep = [0.4, 0.5, 0.6, 0.7, 0.8][k - 1]; let src = 0, i = 0, lastSnap = -1;
+      const pRep = [0.4, 0.5, 0.6, 0.7, 0.8][k - 1]; let src = 0, i = 0, lastSnap = -1, far = 0;
       while (i < len) {
         const c = Math.floor(SR * (0.04 + R() * (0.02 + 0.02 * k)));
         let start = src;
         if (R() < pRep) { const near = onSorted.filter(x => x <= src + c && x >= src - SR * 0.5 && x !== lastSnap); if (near.length) { start = near[near.length - 1]; lastSnap = start; } } // each hit catches once
-        const reps = R() < pRep ? 2 + Math.floor(R() * (1 + k)) : 1;
+        let ce = 0; for (let j = 0; j < c; j += 4) { const v = read(start + j); ce += v * v; }
+        const reps = R() < pRep && ce > 1e-7 * c ? 2 + Math.floor(R() * (1 + k)) : 1; // stick on sound, never on silence
         for (let r = 0; r < reps && i < len; r++) for (let j = 0; j < c && i < len; j++, i++) out[i] = read(start + j) * edge(j, c);
-        src = start + c; if (R() < 0.08 * k) src = Math.max(0, src - c * (2 + Math.floor(R() * 4)));
+        src = start + c; far = Math.max(far, src);
+        if (reps > 1 && R() < 0.05 * k) src = Math.max(far - SR * 0.5, src - c * (2 + Math.floor(R() * 3))); // a short jump back, never far behind, so it keeps moving forward
       }
       break;
     }
@@ -1373,11 +1403,101 @@ function glitchFx(seg, op) {
       }
       break;
     }
+    case 'rhythmize': { // a 16-step beat cut out of a sound: gated hits with a decay and accents, chopped and glitched per hit
+      out.fill(0);
+      const stepF = SR * 60 / Math.max(40, Math.min(300, op.bpm || 120)) / 4, steps = Math.ceil(len / stepF);
+      const density = [0.3, 0.42, 0.55, 0.68, 0.8][k - 1], decay = SR * [0.4, 0.24, 0.14, 0.08, 0.04][k - 1];
+      const chop = op.chop ?? 2, gl = op.gl ?? 0, pRetrig = chop * 0.11, pJump = chop * 0.06, pGlitch = gl * 0.12;
+      const newBar = () => Array.from({ length: 16 }, (_, q) => q % 4 === 0 ? (q % 8 === 0 ? 1 : 0.8) : (R() < density ? 0.4 + R() * 0.35 : 0));
+      let pat = newBar(); const hits = [], anchors = [];
+      for (let n = 0; n < steps; n++) {
+        const q = n % 16;
+        if (q === 0 && n > 0) { if (R() < 0.3) pat = newBar(); else for (let j = 0; j < 16; j++) if (j % 4 && R() < 0.12) pat[j] = pat[j] ? 0 : 0.4 + R() * 0.35; }
+        if (!pat[q]) continue;
+        const at = Math.round(n * stepF), r = R();
+        const src = r < pJump ? Math.floor(R() * Math.max(1, len - stepF)) // jump anywhere in the selection
+          : anchors.length && r < pJump + pRetrig ? anchors[Math.floor(R() * Math.min(4, anchors.length))] : at; // or re-trigger a recent slice
+        anchors.unshift(at); if (anchors.length > 8) anchors.pop();
+        const g = R() < pGlitch ? ['reverse', 'ratchet', 'crush', 'pitch', 'stutter'][Math.floor(R() * 5)] : '';
+        hits.push({ at, src, acc: pat[q], g, sp: R() < 0.5 ? 0.5 : 2, rat: 2 + Math.floor(R() * 3), hold: 4 + Math.floor(R() * 20) });
+      }
+      for (let h = 0; h < hits.length; h++) {
+        const { at, src, acc, g, sp, rat, hold } = hits[h], end = Math.min(len, h + 1 < hits.length ? hits[h + 1].at : len, at + Math.round(stepF * 4)), n = end - at;
+        const ratLen = Math.max(64, Math.floor(Math.min(n, stepF) / rat)), stLen = Math.max(32, Math.round(SR * 0.015)); let held = 0;
+        for (let i = at; i < end; i++) {
+          let t = i - at, env = Math.min(1, t / 64) * Math.exp(-t / decay) * Math.min(1, (end - i) / 48), x;
+          if (g === 'reverse') x = read(src + Math.min(n, stepF) - t);
+          else if (g === 'ratchet') { const tt = t % ratLen; env = Math.min(1, tt / 48) * Math.exp(-tt / (decay * 0.5)) * Math.min(1, (ratLen - tt) / 32); x = read(src + tt); }
+          else if (g === 'pitch') x = read(src + t * sp);
+          else if (g === 'stutter') x = read(src + (t < stLen * 4 ? t % stLen : t));
+          else x = read(src + t);
+          if (g === 'crush') { if (t % hold === 0) held = Math.round(x / Math.max(1e-6, peak) * 4) / 4 * peak; x = held; }
+          out[i] = x * env * acc;
+        }
+      }
+      break;
+    }
+    case 'band': case 'muffle': { // cheap speaker (band-pass) or muffled tape (low-pass), loudness kept about the same
+      const lpF = op.fx === 'band' ? [3400, 3000, 2600, 2200, 1800][k - 1] : [3500, 2400, 1600, 1000, 600][k - 1];
+      const hpF = op.fx === 'band' ? [250, 350, 450, 600, 800][k - 1] : 0;
+      const al = 1 - Math.exp(-2 * Math.PI * lpF / SR), ah = Math.exp(-2 * Math.PI * hpF / SR);
+      let l1 = 0, l2 = 0, hx = 0, hy = 0, hx2 = 0, hy2 = 0;
+      for (let i = 0; i < len; i++) {
+        l1 += al * (seg[i] - l1); l2 += al * (l1 - l2); let v = l2;
+        if (hpF) { hy = ah * (hy + v - hx); hx = v; hy2 = ah * (hy2 + hy - hx2); hx2 = hy; v = hy2; }
+        out[i] = v;
+      }
+      const r0 = Math.sqrt(seg.reduce((t, v) => t + v * v, 0) / len), r1 = Math.sqrt(out.reduce((t, v) => t + v * v, 0) / len);
+      if (r1 > 0) { const g = Math.min(4, r0 / r1); for (let i = 0; i < len; i++) out[i] *= g; }
+      break;
+    }
+    case 'static': { // hiss and crackle under the sound, scaled to its own level
+      const r0 = Math.sqrt(seg.reduce((t, v) => t + v * v, 0) / len) || peak * 0.2, hiss = r0 * 0.12 * k, pCrack = 0.0004 * k;
+      let lp = 0;
+      for (let i = 0; i < len; i++) { lp += 0.3 * ((R() * 2 - 1) - lp); out[i] = seg[i] + lp * hiss + (R() < pCrack ? (R() * 2 - 1) * r0 * 3 : 0); }
+      break;
+    }
+    case 'bitflip': case 'byteswap': { // corruption in short patches: random bits flipped, or a sample's two bytes swapped
+      out.set(seg);
+      const patches = [2, 4, 6, 9, 14][k - 1];
+      for (let q = 0; q < patches; q++) {
+        const pl = Math.round(SR * (0.02 + R() * 0.15)), p0 = Math.floor(R() * Math.max(1, len - pl)), bit = 8 + Math.floor(R() * 6), pFlip = 0.05 + 0.08 * k;
+        let e = 0; for (let i = p0; i < p0 + pl && i < len; i++) e += seg[i] * seg[i];
+        const local = Math.sqrt(e / pl) || peak * 0.1;
+        for (let i = p0; i < p0 + pl && i < len; i++) {
+          let v = Math.max(-32768, Math.min(32767, Math.round(seg[i] * 32767)));
+          if (op.fx === 'bitflip') { if (R() < pFlip) v ^= 1 << bit; out[i] = v / 32767; }
+          else { const u = v & 0xFFFF, sw = ((u & 255) << 8) | (u >> 8); out[i] = ((sw << 16) >> 16) / 32767 * (local * 1.5); } // swapped bytes are full-scale noise: keep them at the patch's own level
+        }
+      }
+      break;
+    }
     default: return seg.slice();
   }
+  // safety: an effect may not make the passage much louder than it was
+  let pk = 0; for (const v of out) pk = Math.max(pk, Math.abs(v));
+  if (pk > peak * 1.4 && pk > 0) { const g = peak * 1.4 / pk; for (let i = 0; i < len; i++) out[i] *= g; }
   return out;
 }
+/* presets: chains of effects applied one after another to the same selection, stored as one edit */
+const clampK = k => Math.max(1, Math.min(5, k));
+const PRESETS = {
+  radio: k => [{ fx: 'band', k }, { fx: 'crush', k: clampK(k - 1) }, { fx: 'static', k }, { fx: 'chop', k: clampK(k - 2) }],
+  cdskip: k => [{ fx: 'skip', k: clampK(k + 1) }, { fx: 'crush', k: 1 }],
+  tape: k => [{ fx: 'wobble', k: clampK(k + 1) }, { fx: 'muffle', k }, { fx: 'tapestop', k: clampK(k - 2) }], // warped most of the way, stopping near the end
+  beat: k => [{ fx: 'roll', k }, { fx: 'stutter', k }],
+  cutup: k => [{ fx: 'shuffle', k: clampK(k + 1) }, { fx: 'chop', k: clampK(k - 2) }],
+  datarot: k => [{ fx: 'bitflip', k }, { fx: 'byteswap', k: clampK(k - 1) }, { fx: 'skip', k: clampK(k - 2) }],
+  frozen: k => [{ t: 'stretch', f: [2, 2, 4, 4, 10][k - 1], mode: 'granular' }, { fx: 'wobble', k: clampK(k - 2) }, { fx: 'muffle', k: 1 }],
+};
+function presetSteps(name, k, seed) {
+  let steps;
+  if (name === 'surprise') { const R = rng(seed), pool = ['stutter', 'roll', 'shuffle', 'chop', 'crush', 'tapestop', 'skip', 'wobble', 'band', 'bitflip', 'muffle'], n = 2 + Math.floor(R() * 2), pick = new Set(); while (pick.size < n) pick.add(pool[Math.floor(R() * pool.length)]); steps = [...pick].map(fx => ({ fx, k })); }
+  else steps = PRESETS[name](k);
+  return steps.map((st, i) => Object.assign({ t: 'fx' }, st, { seed: seed + (i + 1) * 7919 }));
+}
 function applyOp(op) {
+  if (op.t === 'chain') { let sel = [op.a, op.b]; for (const st of op.steps) { const r = applyOp(Object.assign({}, st, { a: sel[0], b: sel[1] })); if (r) sel = r; } return sel; }
   if (op.t === 'spectral') { applySpectral(op); return S.sel; }
   const len = S.chans[0]?.length || 0; if (!len) return null;
   const a = Math.round(op.a * len), b = Math.max(a, Math.round(op.b * len));
@@ -1412,6 +1532,7 @@ function edit(op) {
   if (op.t === 'stretch' && len + segLen * (op.f - 1) > MAX_FRAMES * 2) { toast('That would make the sound longer than 20 minutes. Select a shorter part.'); return; }
   if (op.t === 'delete' && b - a > 0.999) { toast('Deleting everything would leave nothing to hear.'); return; }
   if (op.t === 'crop' && (!S.sel || b - a > 0.999)) { toast('Select the part you want to keep first.'); return; }
+  if (op.t === 'chain' && op.steps.some(st => st.t === 'stretch') && len + segLen * (Math.max(...op.steps.map(st => st.f || 1)) - 1) > MAX_FRAMES * 2) { toast('That would make the sound longer than 20 minutes. Select a shorter part.'); return; }
   if (op.t === 'extend' && segLen < S.rate * 0.2) { toast('Select at least 0.2 s of sound to extend from.'); return; }
   if (op.t === 'extend' && len + segLen * op.amt > MAX_FRAMES * 2) { toast('That would make the sound longer than 20 minutes. Select a shorter part or add less.'); return; }
   const wasPlaying = !!P.src; stop(false);
@@ -1434,6 +1555,9 @@ function updateEdit() {
   $('editCount').textContent = S.ops.length ? S.ops.length + (S.ops.length === 1 ? ' edit' : ' edits') : '';
 }
 document.querySelectorAll('[data-f]').forEach(b => b.onclick = () => edit({ t: 'stretch', f: +b.dataset.f, mode: $('smode').value }));
+$('rzBtn').onclick = () => { const bpm = Math.max(40, Math.min(300, Math.round(+$('rzBpm').value) || 120)); $('rzBpm').value = bpm; edit({ t: 'fx', fx: 'rhythmize', k: +$('rzHits').value, chop: +$('rzChop').value, gl: +$('rzGl').value, bpm, seed: 1 + Math.floor(Math.random() * 1e9) }); };
+$('rzBpm').addEventListener('keydown', e => { if (e.key === 'Enter') $('rzBtn').click(); });
+document.querySelectorAll('[data-preset]').forEach(b => b.onclick = () => { const seed = 1 + Math.floor(Math.random() * 1e9); edit({ t: 'chain', name: b.dataset.preset, steps: presetSteps(b.dataset.preset, +$('fxAmt').value, seed) }); });
 document.querySelectorAll('[data-fx]').forEach(b => b.onclick = () => edit({ t: 'fx', fx: b.dataset.fx, k: +$('fxAmt').value, seed: 1 + Math.floor(Math.random() * 1e9) }));
 $('eExt').onclick = () => edit({ t: 'extend', amt: +$('xAmt').value, vr: $('xVar').value, seed: 1 + Math.floor(Math.random() * 1e9) });
 $('eRev').onclick = () => edit({ t: 'reverse' });
