@@ -2,7 +2,7 @@
 // Runs the script and the gen~ code taken out of the built .amxd, with stand-ins for File, Buffer, Task and outlet.
 const fs = require('fs'), vm = require('vm'), os = require('os'), path = require('path'), T = require('./tidy.js');
 const SR = 48000, dev = T.load(__dirname + '/../Sonify Loader.amxd'), boxes = dev.boxes.map((q) => q.box);
-const SCRIPT = boxes.find((b) => b.maxclass === 'v8.codebox').code, GEN = boxes.find((b) => b.text === 'gen~').patcher.boxes[0].box.code.replace(/\r\n/g, '\n');
+const SCRIPT = boxes.find((b) => b.maxclass === 'v8.codebox' && /^\/\/ SONIFY LOADER script/.test(b.code)).code, BEAT = boxes.find((b) => b.maxclass === 'v8.codebox' && /^\/\/ SONIFY LOADER beat/.test(b.code)).code, GEN = boxes.find((b) => b.text === 'gen~').patcher.boxes[0].box.code.replace(/\r\n/g, '\n');
 const results = [], ok = (name, cond, info = '') => results.push([cond ? 'ok  ' : 'FAIL', name, info]);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'loader-'));
 
@@ -91,13 +91,14 @@ function compile(src) {
     else if ((m = l.match(/^(\w+)\(([^)]*)\)\s*\{\s*$/))) { funcs.push(`function ${m[1]}(${m[2]}) {`); inF = true; }
     else if (inF) { funcs.push(l); if (/^\}\s*$/.test(l)) inF = false; } else body.push(l);
   }
-  return `var samplerate = ${SR}, out1 = 0, out2 = 0, out3 = 0;
+  return `var samplerate = ${SR}, out1 = 0, out2 = 0, out3 = 0, out4 = 0, _n = 1;
+    function noise() { _n = (_n * 16807) % 2147483647; return _n / 1073741823.5 - 1; }
     function floor(x) { return Math.floor(x); } function pow(a, b) { return Math.pow(a, b); } function tanh(x) { return Math.tanh(x); }
     function min(a, b) { return Math.min(a, b); } function max(a, b) { return Math.max(a, b); } function abs(x) { return Math.abs(x); }
     function clamp(x, a, b) { return Math.min(b, Math.max(a, x)); } function wrap(x, a, b) { var r = b - a; return x - Math.floor((x - a) / r) * r; }
     function peek(d, i, c) { return d.ch[c][i | 0] || 0; }
     ${decl.join('\n')}\n${funcs.join('\n')}
-    function tick(in1) {\n${body.join('\n')}\n return [out1, out2, out3]; }
+    function tick(in1) {\n${body.join('\n')}\n return [out1, out2, out3, out4]; }
     function set(k, v) { eval(k + ' = ' + JSON.stringify(v)); }
     return { tick: tick, set: set };`;
 }
@@ -145,6 +146,43 @@ function player(n = SR * 2, slices = 4) {
   g.set('key', 36); g.set('vel', 100); g.set('go', 1); let s = 0; for (let i = 0; i < 1000; i++) s += Math.abs(g.tick(0)[0]);
   ok('a note with nothing loaded is silent', s === 0);
 }
+{ // Rhythm mode: the bar from Live (120 BPM, a bar = 2 s) plays the pattern's hits on their 16ths, nothing between
+  const P = player(SR * 2, 16); P.g.set('mode', 3); P.g.set('rglitch', 0); const s16 = SR * 2 / 16;
+  const run = (bars, live = true) => { const o = []; for (let i = 0; i < SR * 2 * bars; i++) o.push(P.g.tick(live ? (i / (SR * 2)) % 1 : 0.3)); return o; };
+  const o = run(1), at = (q, f = 0.3) => o[Math.round(q * s16 + f * s16)];
+  ok('rhythm: the beat on step 1 plays slice 1', at(0)[0] !== 0 && Math.abs(at(0)[0] * 1e6 - 0.3 * s16) < 3, 'reading frame ' + (at(0)[0] * 1e6).toFixed(0));
+  ok('rhythm: step 5 plays slice 5, at the beat\'s strength 0.8', Math.abs(at(4)[0] / 0.8 * 1e6 - (4 * 6000 + 0.3 * s16)) < 3, 'reading frame ' + (at(4)[0] / 0.8 * 1e6).toFixed(0));
+  ok('rhythm: silent on step 3 (no hit there)', at(2, 0.5)[0] === 0);
+  ok('rhythm: out4 says the 16th', at(6)[3] === 6 && o[10][3] === 0);
+  P.g.set('p2', 0.5); P.g.set('q2', 9); const o2 = run(1), h = o2[Math.round(2.3 * s16)][0];
+  ok('rhythm: a hit added on step 3 plays its slice, at its strength', Math.abs(h / (9 * 6000 / 1e6 + 0.3 * s16 / 1e6) - 0.5) < 0.05, 'level x' + (h / (9 * 6000 / 1e6 + 0.3 * s16 / 1e6)).toFixed(2));
+  const S = player(SR * 2, 16); S.g.set('mode', 3); const stopped = []; for (let i = 0; i < SR; i++) stopped.push(S.g.tick(0.3));
+  ok('rhythm: silent while Live is stopped', stopped.every((x) => x[0] === 0) && stopped.every((x) => x[3] === -1));
+  P.g.set('rhits', 100); const short = run(1); let lastOn = 0; for (let i = 0; i < s16 * 1.5; i++) if (short[i][0] !== 0) lastOn = i;
+  P.g.set('rhits', 0); const long = run(1); let lastOn2 = 0; for (let i = 0; i < s16 * 1.5; i++) if (long[i][0] !== 0) lastOn2 = i;
+  ok('rhythm: more Hits, shorter hits', lastOn < lastOn2 && lastOn < s16, (lastOn / s16).toFixed(2) + ' vs ' + (lastOn2 / s16).toFixed(2) + ' of a 16th');
+  const G = player(SR * 2, 16); G.g.set('mode', 3); G.g.set('rglitch', 5); let worst = 0, prev = 0, nan = 0;
+  for (let i = 0; i < SR * 8; i++) { const [l] = G.g.tick((i / (SR * 2)) % 1); if (!isFinite(l)) nan++; worst = Math.max(worst, Math.abs(l)); prev = l; }
+  ok('rhythm: Glitch 5 for 4 bars stays finite and below full scale', !nan && worst < 1, 'peak ' + worst.toFixed(3));
+}
+// ---- the beat script
+{
+  const out = [], ctx = { outlet: (o, ...m) => out.push([o, ...m.flat()]), arrayfromargs: (a) => [].slice.call(a), Math, Number };
+  vm.createContext(ctx); vm.runInContext(BEAT, ctx); const say = (n, ...a) => { ctx[n](...a); };
+  say('step', 0); const pat = () => { const k = out.filter((m) => m[0] === 1).pop(); return k ? k.slice(1) : null; };
+  const a = pat(); ok('beat: a pattern at once, the beats always hit', a && a.length === 32 && a[0] === 1 && a[4] === 0.8 && a[8] === 1 && a[12] === 0.8, a && a.slice(0, 16).map((x) => +x.toFixed(1)).join(' '));
+  ok('beat: p and q of every step go to the gen~', out.filter((m) => m[0] === 0).length === 32);
+  out.length = 0; for (let b = 0; b < 4; b++) for (let q = 0; q < 16; q++) say('step', q);
+  ok('beat: a new or changed bar at each last 16th', out.filter((m) => m[0] === 1).length === 4);
+  say('rlock', 1); out.length = 0; for (let q = 0; q < 16; q++) say('step', q);
+  ok('beat: Lock keeps the bar', out.length === 0);
+  say('slices', 0); const b = pat(); ok('beat: 4 slices: every step plays one of them', b.slice(16).every((q) => q >= 0 && q < 4), b.slice(16).join(' '));
+  out.length = 0; say('pattern', ...Array(16).fill(0.5), ...Array(16).fill(2));
+  ok('beat: the saved pattern comes back', out.filter((m) => m[0] === 0 && m[1] === 'p7' && m[2] === 0.5).length === 1 && out.filter((m) => m[0] === 0 && m[1] === 'q7' && m[2] === 2).length === 1);
+  say('rhits', 100); say('rlock', 0); let n = 0; for (let k = 0; k < 20; k++) { say('bang'); n += pat().slice(0, 16).filter((x) => x > 0).length; }
+  say('rhits', 0); let m = 0; for (let k = 0; k < 20; k++) { say('bang'); m += pat().slice(0, 16).filter((x) => x > 0).length; }
+  ok('beat: more Hits, more hits', n > m * 1.5, (n / 20).toFixed(1) + ' vs ' + (m / 20).toFixed(1) + ' a bar');
+}
 for (const [s, n, i] of results) console.log(s, n.padEnd(58), i);
 const fails = results.filter((r) => r[0] === 'FAIL').length; console.log(fails ? fails + ' FAILED' : 'all ' + results.length + ' checks passed'); process.exitCode = fails ? 1 : 0;
 fs.rmSync(tmp, { recursive: true });
@@ -159,6 +197,8 @@ fs.rmSync(tmp, { recursive: true });
   ok('window: click and drag set the offset', W.out[0][0] === 50000 && W.out[1][0] === 75000, W.out.map((m) => m[0]).join(' → '));
   const P = face('pads'); P.ctx.onclick(5, 90); P.ctx.ondrag(5, 90, 0); P.ctx.onclick(120, 2);
   ok('pads: bottom left plays C1 and lets go; top right is pad 16', P.out[0].join() === 'pad,36,100' && P.out[1].join() === 'pad,36,0' && P.out[2].join() === 'pad,51,100', P.out.map((m) => m.join(' ')).join(' / '));
-  for (const role of Object.keys(pics)) { const f = face(role); let err = ''; try { f.say('lit', 3); f.say('slices', 3); f.ctx.paint(); } catch (e) { err = e.message; } ok('picture "' + role + '" paints', !err, err); }
-  for (const [s, n, i] of results.slice(-7)) console.log(s, n.padEnd(58), i);
+  for (const role of Object.keys(pics)) for (const md of [0, 3]) { const f = face(role); let err = ''; try { f.say('lit', 3); f.say('slices', 3); f.say('mode', md); f.say('step', 5); f.say('beat', ...Array(16).fill(0.5), ...Array(16).fill(1)); f.ctx.paint(); } catch (e) { err = e.message; } ok('picture "' + role + '" paints in ' + (md ? 'Rhythm' : 'Shot'), !err, err); }
+  const R = face('pads'); R.say('mode', 3); R.ctx.onclick(5, 90);
+  ok('pads in Rhythm mode: a click plays nothing', R.out.length === 0);
+  for (const [s, n, i] of results.slice(-15)) console.log(s, n.padEnd(58), i);
 }

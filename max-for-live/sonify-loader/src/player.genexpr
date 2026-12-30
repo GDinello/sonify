@@ -1,8 +1,11 @@
 // SONIFY LOADER: plays slices of the loaded file from MIDI notes, like pads on a sampler.
-// In:  in1 = unused (the gen~ needs one inlet for its messages).
-// Out: out1, out2 = the sound; out3 = the slice that sounds now, counted from 1 (0 = silence), for the picture.
+// In:  in1 = the bar from Live (phasor~ 1n @lock 1): 0 to 1 over each bar, standing still while Live is stopped.
+// Out: out1, out2 = the sound; out3 = the slice that sounds now, counted from 1 (0 = silence), for the picture;
+//      out4 = the 16th of the bar that plays in Rhythm mode (0-15), -1 otherwise.
 // Messages: key, vel, then go (a counter: each new value is one note on or off). frames, nslices and brate come
-// from the script after loading; pitch (semitones), level (dB), mode (0 one shot, 1 gate, 2 loop), rev, base from the panel.
+// from the script after loading; pitch (semitones), level (dB), mode (0 one shot, 1 gate, 2 loop, 3 rhythm), rev, base from the panel.
+// Rhythm: on each 16th whose pattern step pN is above 0, a hit plays slice qN at that strength (both from the beat
+// script, a bar at a time). rhits makes hits shorter, rglitch how often one is reversed, ratcheted or an octave up or down.
 // snd and cuts are bound to the device's buffer~s by message ("snd <name>"): snd holds the sound (2 channels),
 // cuts holds where each slice starts, in frames, with the end of the sound after the last one.
 // Monophonic: a new note fades the old one out in 6 ms while the new one fades in, so retriggers don't click.
@@ -17,6 +20,40 @@ Param level(0);
 Param mode(0);
 Param rev(0);
 Param base(36);
+Param rhits(50);
+Param rglitch(1);
+Param p0(1);
+Param p1(0);
+Param p2(0);
+Param p3(0);
+Param p4(0.8);
+Param p5(0);
+Param p6(0);
+Param p7(0);
+Param p8(1);
+Param p9(0);
+Param p10(0);
+Param p11(0);
+Param p12(0.8);
+Param p13(0);
+Param p14(0);
+Param p15(0);
+Param q0(0);
+Param q1(1);
+Param q2(2);
+Param q3(3);
+Param q4(4);
+Param q5(5);
+Param q6(6);
+Param q7(7);
+Param q8(8);
+Param q9(9);
+Param q10(10);
+Param q11(11);
+Param q12(12);
+Param q13(13);
+Param q14(14);
+Param q15(15);
 Buffer snd("sonify_loader_snd");
 Buffer cuts("sonify_loader_cuts");
 History lastgo(0);
@@ -39,6 +76,19 @@ History Brel(0);    // 1 = fading out
 History Bkey(0);    // the note that started it
 History Bamp(0);    // from the velocity
 History Bsl(0);     // which slice, from 1
+History Ahl(0);     // a hit: samples it may last (0 = no limit, as for notes)
+History Acnt(0);    // samples since it began
+History Arat(0);    // ratchet: starts again every this many samples (0 = no)
+History Ast0(0);    // where it began, for the ratchet
+History Asp(1);     // speed: 2 = an octave up, 0.5 = down
+History Bhl(0);
+History Bcnt(0);
+History Brat(0);
+History Bst0(0);
+History Bsp(1);
+History lastph(0);  // the bar a sample ago: Live plays while it moves
+History laststp(-1);
+History hitrev(0);  // this hit backwards?
 
 // read the sound between two frames (straight line between them); outside the sound = silence
 rd(p, c, n) {
@@ -70,12 +120,12 @@ if (go != lastgo) {
 		en = clamp(peek(cuts, sl + 1, 0), st + 1, n);
 		if (cur < 0.5) {
 			Arel = 1;
-			Bon = 1; Brel = 0; Benv = 0; Bs = st; Be = en; Bpos = back ? en - 1 : st; Bkey = key; Bamp = vel / 127; Bsl = sl + 1;
+			Bon = 1; Brel = 0; Benv = 0; Bs = st; Be = en; Bpos = back ? en - 1 : st; Bkey = key; Bamp = vel / 127; Bsl = sl + 1; Bhl = 0; Bcnt = 0; Brat = 0; Bst0 = Bpos; Bsp = 1;
 			cur = 1;
 		}
 		else {
 			Brel = 1;
-			Aon = 1; Arel = 0; Aenv = 0; As = st; Ae = en; Apos = back ? en - 1 : st; Akey = key; Aamp = vel / 127; Asl = sl + 1;
+			Aon = 1; Arel = 0; Aenv = 0; As = st; Ae = en; Apos = back ? en - 1 : st; Akey = key; Aamp = vel / 127; Asl = sl + 1; Ahl = 0; Acnt = 0; Arat = 0; Ast0 = Apos; Asp = 1;
 			cur = 0;
 		}
 	}
@@ -85,26 +135,71 @@ if (go != lastgo) {
 	}
 }
 
-l = in1 * 0;        // in1 is unused: it only gives the gen~ an inlet for its messages
+// Rhythm: Live's bar into 16ths; a new 16th with a hit in the pattern starts the other voice, like a note
+dph = in1 - lastph + (in1 < lastph ? 1 : 0);   // how far the bar moved in one sample
+running = in1 != lastph && dph < 0.001;         // a jump (Live moved to another place) isn't playing
+stp = clamp(floor(in1 * 16), 0, 15);
+lastph = in1;
+rhy = mode > 2.5 && running;
+if (!rhy) { laststp = -1; }
+else if (stp != laststp && frames > 1) {
+	laststp = stp;
+	acc = stp < 0.5 ? p0 : (stp < 1.5 ? p1 : (stp < 2.5 ? p2 : (stp < 3.5 ? p3 : (stp < 4.5 ? p4 : (stp < 5.5 ? p5 : (stp < 6.5 ? p6 : (stp < 7.5 ? p7 :
+		(stp < 8.5 ? p8 : (stp < 9.5 ? p9 : (stp < 10.5 ? p10 : (stp < 11.5 ? p11 : (stp < 12.5 ? p12 : (stp < 13.5 ? p13 : (stp < 14.5 ? p14 : p15))))))))))))));
+	qs = stp < 0.5 ? q0 : (stp < 1.5 ? q1 : (stp < 2.5 ? q2 : (stp < 3.5 ? q3 : (stp < 4.5 ? q4 : (stp < 5.5 ? q5 : (stp < 6.5 ? q6 : (stp < 7.5 ? q7 :
+		(stp < 8.5 ? q8 : (stp < 9.5 ? q9 : (stp < 10.5 ? q10 : (stp < 11.5 ? q11 : (stp < 12.5 ? q12 : (stp < 13.5 ? q13 : (stp < 14.5 ? q14 : q15))))))))))))));
+	if (acc > 0) {
+		// how long: a 16th of this bar (measured from how fast the bar moves), shorter with more hits
+		s16 = 1 / max(1e-9, dph) / 16;
+		s16 = clamp(s16, 0.01 * samplerate, 2 * samplerate);
+		gk = (noise() + 1) * 0.5 < clamp(rglitch, 0, 5) * 0.12 ? floor((noise() + 1) * 2) : -1;   // 0 reverse, 1 ratchet, 2 up, 3 down
+		sl = wrap(floor(qs), 0, ns);
+		st = clamp(peek(cuts, sl, 0), 0, n - 1);
+		en = clamp(peek(cuts, sl + 1, 0), st + 1, n);
+		hitrev = (gk == 0) != back;
+		if (cur < 0.5) {
+			Arel = 1;
+			Bon = 1; Brel = 0; Benv = 0; Bs = st; Be = en; Bpos = hitrev ? en - 1 : st; Bkey = -1; Bamp = clamp(acc, 0, 1); Bsl = sl + 1;
+			Bhl = s16 * (1.6 - clamp(rhits, 0, 100) * 0.011); Bcnt = 0; Brat = gk == 1 ? s16 * 0.25 : 0; Bst0 = Bpos; Bsp = gk == 2 ? 2 : (gk == 3 ? 0.5 : 1);
+			cur = 1;
+		}
+		else {
+			Brel = 1;
+			Aon = 1; Arel = 0; Aenv = 0; As = st; Ae = en; Apos = hitrev ? en - 1 : st; Akey = -1; Aamp = clamp(acc, 0, 1); Asl = sl + 1;
+			Ahl = s16 * (1.6 - clamp(rhits, 0, 100) * 0.011); Acnt = 0; Arat = gk == 1 ? s16 * 0.25 : 0; Ast0 = Apos; Asp = gk == 2 ? 2 : (gk == 3 ? 0.5 : 1);
+			cur = 0;
+		}
+	}
+}
+
+l = 0;
 r = 0;
 togo = 0;          // working values of the voices, declared out here so both voices share them
 fromstart = 0;
 ef = 0;
 g = 0;
+bk = 0;
 
 if (Aon > 0.5) {
 	// voice A: fade, read, move on, and stop or loop at the slice's end
 	Aenv = Arel > 0.5 ? Aenv - dec : min(1, Aenv + att);
-	togo = back ? Apos - As : Ae - Apos;
-	fromstart = back ? Ae - Apos : Apos - As;
+	if (Ahl > 0) {
+		// a Rhythm hit: let go after its length; a ratchet starts it again every quarter of a 16th
+		Acnt = Acnt + 1;
+		if (Acnt >= Ahl) { Arel = 1; }
+		if (Arat > 0 && Acnt - floor(Acnt / Arat) * Arat < 1 && Acnt > 1) { Apos = Ast0; Aenv = 0; }
+	}
+	bk = Ahl > 0 ? Ast0 >= Ae - 1.5 && Ae - As > 2 : back;
+	togo = bk ? Apos - As : Ae - Apos;
+	fromstart = bk ? Ae - Apos : Apos - As;
 	ef = clamp(togo / edge, 0, 1);
 	if (loop) { ef = ef * clamp(fromstart / edge, 0, 1); }
 	g = max(0, Aenv) * ef * Aamp;
 	l = l + rd(Apos, 0, n) * g;
 	r = r + rd(Apos, 1, n) * g;
-	Apos = back ? Apos - spd : Apos + spd;
-	if ((back && Apos < As) || (back == 0 && Apos >= Ae)) {
-		if (loop && Arel < 0.5) { Apos = back ? Ae - 1 : As; }
+	Apos = bk ? Apos - spd * Asp : Apos + spd * Asp;
+	if ((bk && Apos < As) || (bk == 0 && Apos >= Ae)) {
+		if (loop && Arel < 0.5 && Ahl <= 0) { Apos = bk ? Ae - 1 : As; }
 		else { Aon = 0; }
 	}
 	if (Aenv <= 0 && Arel > 0.5) { Aon = 0; }
@@ -113,16 +208,23 @@ if (Aon > 0.5) {
 if (Bon > 0.5) {
 	// voice B: fade, read, move on, and stop or loop at the slice's end
 	Benv = Brel > 0.5 ? Benv - dec : min(1, Benv + att);
-	togo = back ? Bpos - Bs : Be - Bpos;
-	fromstart = back ? Be - Bpos : Bpos - Bs;
+	if (Bhl > 0) {
+		// a Rhythm hit: let go after its length; a ratchet starts it again every quarter of a 16th
+		Bcnt = Bcnt + 1;
+		if (Bcnt >= Bhl) { Brel = 1; }
+		if (Brat > 0 && Bcnt - floor(Bcnt / Brat) * Brat < 1 && Bcnt > 1) { Bpos = Bst0; Benv = 0; }
+	}
+	bk = Bhl > 0 ? Bst0 >= Be - 1.5 && Be - Bs > 2 : back;
+	togo = bk ? Bpos - Bs : Be - Bpos;
+	fromstart = bk ? Be - Bpos : Bpos - Bs;
 	ef = clamp(togo / edge, 0, 1);
 	if (loop) { ef = ef * clamp(fromstart / edge, 0, 1); }
 	g = max(0, Benv) * ef * Bamp;
 	l = l + rd(Bpos, 0, n) * g;
 	r = r + rd(Bpos, 1, n) * g;
-	Bpos = back ? Bpos - spd : Bpos + spd;
-	if ((back && Bpos < Bs) || (back == 0 && Bpos >= Be)) {
-		if (loop && Brel < 0.5) { Bpos = back ? Be - 1 : Bs; }
+	Bpos = bk ? Bpos - spd * Bsp : Bpos + spd * Bsp;
+	if ((bk && Bpos < Bs) || (bk == 0 && Bpos >= Be)) {
+		if (loop && Brel < 0.5 && Bhl <= 0) { Bpos = bk ? Be - 1 : Bs; }
 		else { Bon = 0; }
 	}
 	if (Benv <= 0 && Brel > 0.5) { Bon = 0; }
@@ -139,3 +241,4 @@ r = ar < 0.8 ? r : (0.8 + 0.2 * tanh((ar - 0.8) * 5)) * (r < 0 ? -1 : 1);
 out1 = l;
 out2 = r;
 out3 = cur < 0.5 ? (Aon > 0.5 && Arel < 0.5 ? Asl : 0) : (Bon > 0.5 && Brel < 0.5 ? Bsl : 0);
+out4 = rhy ? stp : -1;

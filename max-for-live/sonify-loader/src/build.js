@@ -1,26 +1,26 @@
 // Builds Sonify Loader (Live 12.2 or newer): node build.js
-// Sound: player.genexpr (one gen~). Reading files: loader.js (v8). Pictures: face.js (v8ui). This file lays out the patch and panel.
+// Sound: player.genexpr (one gen~). Reading files: loader.js (v8). The Rhythm beat: beat.js (v8). Pictures: face.js (v8ui). This file lays out the patch and panel.
 const fs = require('fs'), T = require('./tidy.js');
 const GREEN = '#3ee07f', PINK = '#ff4fd8', AMBER = '#ffc773', GREY = '#8f90a6', TEAL = '#45e6d6';
 const read = (f) => fs.readFileSync(__dirname + '/' + f, 'utf8');
 const ENC = ['unsigned 8', 'signed 8', 'signed 16', 'signed 24', 'signed 32', 'float 32', 'float 64', 'µ-law', 'A-law']; // keep in step with ENC in loader.js; add new ones at the end
 
-// the patcher inside gen~: in 1 into the codebox, its three outputs to out 1-3
+// the patcher inside gen~: in 1 into the codebox, its four outputs to out 1-4
 function genPatcher(code) {
   const box = (id, b) => ({ box: { id, ...b } }), io = (id, text, x, y, ins, outs) => box(id, { maxclass: 'newobj', text, numinlets: ins, numoutlets: outs, outlettype: Array(outs).fill(''), patching_rect: [x, y, 40, 22] });
   return {
     fileversion: 1, appversion: { major: 9, minor: 0, revision: 0, architecture: 'x64', modernui: 1 }, classnamespace: 'dsp.gen', rect: [80, 100, 760, 640],
     boxes: [
-      box('obj-1', { maxclass: 'codebox', code: code.replace(/\r?\n/g, '\r\n'), fontface: 0, fontname: '<Monospaced>', fontsize: 12, numinlets: 1, numoutlets: 3, outlettype: ['', '', ''], patching_rect: [20, 60, 700, 500] }),
-      io('obj-2', 'in 1', 20, 20, 0, 1), io('obj-3', 'out 1', 20, 590, 1, 0), io('obj-4', 'out 2', 360, 590, 1, 0), io('obj-5', 'out 3', 680, 590, 1, 0),
+      box('obj-1', { maxclass: 'codebox', code: code.replace(/\r?\n/g, '\r\n'), fontface: 0, fontname: '<Monospaced>', fontsize: 12, numinlets: 1, numoutlets: 4, outlettype: ['', '', '', ''], patching_rect: [20, 60, 700, 500] }),
+      io('obj-2', 'in 1', 20, 20, 0, 1), io('obj-3', 'out 1', 20, 590, 1, 0), io('obj-4', 'out 2', 240, 590, 1, 0), io('obj-5', 'out 3', 460, 590, 1, 0), io('obj-6', 'out 4', 680, 590, 1, 0),
     ],
-    lines: [['obj-2', 0, 'obj-1', 0], ['obj-1', 0, 'obj-3', 0], ['obj-1', 1, 'obj-4', 0], ['obj-1', 2, 'obj-5', 0]].map(([a, ao, b, bi]) => ({ patchline: { source: [a, ao], destination: [b, bi] } })),
+    lines: [['obj-2', 0, 'obj-1', 0], ['obj-1', 0, 'obj-3', 0], ['obj-1', 1, 'obj-4', 0], ['obj-1', 2, 'obj-5', 0], ['obj-1', 3, 'obj-6', 0]].map(([a, ao, b, bi]) => ({ patchline: { source: [a, ao], destination: [b, bi] } })),
   };
 }
 
 function build() {
-  const p = new T.Patch('Sonify Loader', 'Drop any file and hear its raw bytes as sound, like the Sonify web app. It is cut into slices that you play from MIDI notes, starting at C1.', { old: false, type: 'instrument' });
-  p.card('File', GREEN, 278); p.card('Read', PINK, 178); p.card('Pads', AMBER, 150);
+  const p = new T.Patch('Sonify Loader', 'Drop any file and hear its raw bytes as sound, like the Sonify web app. It is cut into slices that you play from MIDI notes, starting at C1, or that Rhythm plays as a beat in time with Live.', { old: false, type: 'instrument' });
+  p.card('File', GREEN, 278); p.card('Read', PINK, 178); p.card('Pads', AMBER, 194);
 
   // 1. start
   p.block('Start', 'When Live is ready: empty the buffers, tell the script and the gen~ the buffer names (--- makes them private to this copy), then bring back the file saved with the set.', 30, 90, 600, 270, GREY);
@@ -66,25 +66,42 @@ function build() {
   p.wire(pg, 0, sp1); p.wire(pkk, 0, sp2); p.wire(pkv, 0, sp3);
 
   // 5. the sound
-  p.block('Sound', 'One gen~ plays the slices from the buffers (double-click it to read the commented code). Its third output says which slice sounds, for the picture.', 650, 90, 600, 330, GREY);
-  const rp = p.obj('r ---play', 670, 165), rn = p.obj('r ---names', 790, 165);
-  const gen = p.obj('gen~', 670, 225, { w: 440, io: [1, 3], note: 'the player', more: { patcher: genPatcher(read('player.genexpr')) } });
-  p.wire(rp, 0, gen); p.wire(rn, 0, gen);
-  const pout = p.obj('plugout~', 670, 300, { w: 220, note: 'to Live' });
+  p.block('Sound', 'One gen~ plays the slices from the buffers (double-click it to read the commented code). It hears Live\'s bar for Rhythm. Its third output says which slice sounds, its fourth which 16th, for the pictures and the beat.', 650, 90, 600, 380, GREY);
+  const rp = p.obj('r ---play', 670, 165), rn = p.obj('r ---names', 790, 165), ph = p.obj('phasor~ 1n @lock 1', 910, 165, { io: [2, 1], w: 140 });
+  p.say('the bar, locked to Live', 910, 190);
+  const gen = p.obj('gen~', 670, 225, { w: 440, io: [1, 4], note: 'the player', more: { patcher: genPatcher(read('player.genexpr')) } });
+  p.wire(rp, 0, gen); p.wire(rn, 0, gen); p.wire(ph, 0, gen);
+  const pout = p.obj('plugout~', 670, 300, { w: 200, note: 'to Live' });
   p.wire(gen, 0, pout, 0); p.wire(gen, 1, pout, 1);
-  const snap = p.obj('snapshot~ 30', p.under(gen, 2), 265, { io: [2, 1], w: 90, note: 'every 30 ms' }), ch = p.obj('change', p.under(gen, 2), 300, { w: 90, note: 'only news' });
+  const snap = p.obj('snapshot~ 30', p.under(gen, 2), 265, { io: [2, 1], w: 90 }), ch = p.obj('change', p.under(gen, 2), 300, { w: 90 });
   const pl = p.obj('prepend lit', p.under(gen, 2), 335, { w: 90 }), sw = p.obj('s ---face', p.under(gen, 2), 370);
   p.wire(gen, 2, snap); p.chain(snap, ch, pl, sw);
+  const snap4 = p.obj('snapshot~ 10', p.under(gen, 3), 265, { io: [2, 1], w: 90, note: 'news' }), ch4 = p.obj('change', p.under(gen, 3), 300, { w: 90, note: 'only' });
+  const pst = p.obj('prepend step', p.under(gen, 3), 335, { w: 90 });
+  p.wire(gen, 3, snap4); p.chain(snap4, ch4, pst, p.obj('s ---face', p.under(gen, 3), 370)); p.wire(pst, 0, p.obj('s ---beat', p.under(gen, 3), 405));
 
   // 6. the script
-  p.block('Reading', 'The script reads the file, decodes the bytes, makes them safe to hear, fills the buffers and cuts the slices. Double-click it to read the commented code.', 650, 440, 600, 290, PINK);
-  const rl = p.obj('r ---load', 670, 515), rn2 = p.obj('r ---names', 790, 515);
-  const js = p.script('loader.js', read('loader.js'), 670, 575, 440, 50, { io: [1, 3] });
+  p.block('Reading', 'The script reads the file, decodes the bytes, makes them safe to hear, fills the buffers and cuts the slices. Double-click it to read the commented code.', 650, 490, 600, 290, PINK);
+  const rl = p.obj('r ---load', 670, 565), rn2 = p.obj('r ---names', 790, 565);
+  const js = p.script('loader.js', read('loader.js'), 670, 625, 440, 50, { io: [1, 3] });
   p.wire(rl, 0, js); p.wire(rn2, 0, js);
-  p.wire(js, 0, p.obj('s ---face', 670, 685, { note: 'pictures' })); p.wire(js, 1, p.obj('s ---play', p.under(js, 1), 685, { note: 'length and speed' }));
+  p.wire(js, 0, p.obj('s ---face', 670, 735, { note: 'pictures' })); p.wire(js, 1, p.obj('s ---play', p.under(js, 1), 735, { note: 'length and speed' }));
+
+  // 6b. the beat
+  p.block('Beat', 'Rhythm\'s 16-step pattern (beat.js, double-click to read): the beats always hit, other steps by chance, and Chop makes steps re-hit a slice or jump. A new bar is made at the last 16th unless Lock is on; a hidden pattr keeps it with the set.', 650, 800, 600, 370, AMBER);
+  const rbt = p.obj('r ---beat', 670, 875), rk = p.obj('r ---keep', 790, 875);
+  p.say('16ths and settings · the set', 880, 876);
+  const bj = p.script('beat.js', read('beat.js'), 670, 935, 440, 50, { io: [1, 3] });
+  p.wire(rbt, 0, bj); p.wire(rk, 0, bj);
+  p.say('commented code: double-click to read', 670, 990);
+  p.wire(bj, 0, p.obj('s ---play', p.under(bj, 0), 1025, { note: 'p and q of each step' }));
+  const pat = p.obj('pattr pattern', p.under(bj, 1), 1055, { w: 100, io: [1, 3], more: { parameter_enable: 1, saved_attribute_attributes: { valueof: { parameter_longname: 'Rhythm Pattern', parameter_shortname: 'Pattern', parameter_type: 3, parameter_invisible: 1 } } } });
+  p.wire(bj, 1, pat); p.chain(pat, p.obj('prepend pattern', p.under(bj, 1), 1090, { w: 100 }), p.obj('s ---keep', p.under(bj, 1), 1100 + 25));
+  p.say('kept with the set', p.under(bj, 1) + 108, 1056);
+  p.wire(bj, 2, p.obj('s ---face', p.under(bj, 2), 1025));
 
   // 7. controls
-  p.block('Controls', 'The real controls: Live maps, automates and saves these. How to read the bytes goes to the script (block 6), how to play to the gen~ (block 5), and every value to the pictures.', 1270, 90, 1220, 700, TEAL);
+  p.block('Controls', 'The real controls: Live maps, automates and saves these. How to read the bytes goes to the script (block 6), how to play to the gen~ (block 5), Rhythm\'s to the beat (block 7), and every value to the pictures.', 1270, 90, 1220, 900, TEAL);
   const CLEAR = [0, 0, 0, 0], clear = { bgcolor: CLEAR, bgoncolor: CLEAR, activebgcolor: CLEAR, activebgoncolor: CLEAR, textcolor: CLEAR, textoncolor: CLEAR, activetextcolor: CLEAR, activetextoncolor: CLEAR, bordercolor: CLEAR, focusbordercolor: CLEAR };
   const unit = (fmt) => ({ fmt }); // a custom unit, written into the parameter below
   const ctrls = [ // class, name, long, short, section, panel rect, value, extra, to, note
@@ -97,40 +114,47 @@ function build() {
     ['live.text', 'reload', 'Reload', 'Reload', 'Read', [97, 137, 74, 19], { type: 'enum', list: ['off', 'on'], init: 0, help: 'Reads the file again, for example after it changed on disk.' }, { mode: 0, text: 'RELOAD' }, 'load', 'read again'],
     ['live.tab', 'slices', 'Slices', 'Slices', 'File', [207, 140, 65, 13], { type: 'enum', list: ['4', '8', '16', '32'], init: 2, help: 'How many slices: C1 plays the first, each key up the next, and they repeat higher up.' }, null, 'load', 'how many'],
     ['live.tab', 'cut', 'Cut', 'Cut', 'File', [207, 154, 65, 12], { type: 'enum', list: ['Hits', 'Even'], init: 0, help: 'Hits cuts where the sound jumps up; Even cuts it into equal pieces.' }, null, 'load', 'where to cut'],
-    ['live.tab', 'mode', 'Play Mode', 'Play', 'Pads', [19, 104, 126, 20], { type: 'enum', list: ['Shot', 'Gate', 'Loop'], init: 0, help: 'Shot plays the whole slice; Gate stops when the key is let go; Loop repeats it while held.' }, clear, 'play', 'how to play'],
+    ['live.tab', 'mode', 'Play Mode', 'Play', 'Pads', [19, 104, 170, 20], { type: 'enum', list: ['Shot', 'Gate', 'Loop', 'Rhythm'], init: 0, help: 'Shot plays the whole slice; Gate stops when the key is let go; Loop repeats it while held; Rhythm plays the slices as a beat while Live plays.' }, clear, 'play beat', 'how to play'],
     ['live.numbox', 'pitch', 'Pitch', 'Pitch', 'Pads', [19, 143, 40, 15], { type: 'int', min: -24, max: 24, init: 0, unit: 'st', help: 'Plays the slices faster and higher, or slower and lower, in semitones.' }, null, 'play', 'semitones'],
     ['live.numbox', 'level', 'Level', 'Level', 'Pads', [62, 143, 40, 15], { type: 'float', min: -36, max: 12, init: 0, unit: 'db', help: 'How loud. The sound starts quiet on purpose, so it never blasts.' }, null, 'play', 'loudness'],
     ['live.text', 'rev', 'Reverse', 'Reverse', 'Pads', [105, 130, 40, 28], { type: 'enum', list: ['off', 'on'], init: 0, help: 'Plays each slice backwards.' }, { mode: 1, text: 'REV', texton: 'REV' }, 'play', 'backwards'],
+    ['live.numbox', 'rhits', 'Rhythm Hits', 'Hits', 'Pads', [150, 6, 39, 30], { type: 'int', min: 0, max: 100, init: 50, unit: '%', help: 'Rhythm: more hits in the pattern, and shorter ones.' }, clear, 'play beat', 'how many hits'],
+    ['live.numbox', 'rchop', 'Rhythm Chop', 'Chop', 'Pads', [150, 38, 39, 30], { type: 'int', min: 0, max: 5, init: 2, help: 'Rhythm: how often a step re-hits the slice before it or jumps anywhere in the file.' }, clear, 'beat', 're-hits and jumps'],
+    ['live.numbox', 'rglitch', 'Rhythm Glitch', 'Glitch', 'Pads', [150, 70, 39, 30], { type: 'int', min: 0, max: 5, init: 1, help: 'Rhythm: how often a hit is reversed, ratcheted, or an octave up or down.' }, clear, 'play', 'glitched hits'],
+    ['live.text', 'rlock', 'Rhythm Lock', 'Lock', 'Pads', [148, 130, 41, 28], { type: 'enum', list: ['off', 'on'], init: 0, help: 'Rhythm: keeps the pattern as it is instead of changing it every bar.' }, { mode: 1, text: 'LOCK', texton: 'LOCKED' }, 'beat', 'keep this bar'],
   ];
+  ctrls.find((c) => c[1] === 'slices')[8] = 'load beat';
   ctrls.forEach(([cls, k, long, short, card, rect, v, more, to, note], i) => {
-    const X = 1290 + (i % 4) * 280, Y = 210 + Math.floor(i / 4) * 140;
+    const X = 1290 + (i % 4) * 290, Y = 210 + Math.floor(i / 4) * 160;
     const c = p.control(cls, k, long, short, X, Y, { card, rect, v, more: more || {} });
     const box = p.get(c); box.patching_rect[2] = Math.min(box.patching_rect[2], 100); box.patching_rect[3] = Math.min(box.patching_rect[3], 30);
     if (v.fmt) Object.assign(box.saved_attribute_attributes.valueof, { parameter_unitstyle: 9, parameter_units: v.fmt });
     p.say(note, X + box.patching_rect[2] + 6, Y + 1);
     const py = Y + box.patching_rect[3] + 18;
     if (k === 'reload') { p.chain(c, p.obj('sel 1', X, py, { note: 'only the press' }), p.obj('s ---load', X, py + 34)); return; }
-    p.chain(c, p.obj('prepend ' + k, X, py, { w: 90 }), p.obj('s ---' + to, X, py + 34));
-    p.chain(c, p.obj('prepend ' + k, X + 120, py, { w: 90 }), p.obj('s ---face', X + 120, py + 34));
+    const pre = p.obj('prepend ' + k, X, py, { w: 90 }); p.wire(c, 0, pre);
+    to.split(' ').forEach((t, j) => p.wire(pre, 0, p.obj('s ---' + t, X + j * 70, py + 34 + j * 30)));
+    p.chain(c, p.obj('prepend ' + k, X + 150, py, { w: 90 }), p.obj('s ---face', X + 150, py + 34));
     if (k === 'offset') p.wire(p.obj('r ---offsetset', X, Y - 35, { note: 'dragged in the window' }), 0, c);
   });
-  [['SLICES', 'File', [176, 141, 30, 12]], ['CUT', 'File', [176, 154, 30, 12]], ['PITCH', 'Pads', [19, 131, 40, 12]], ['LEVEL', 'Pads', [62, 131, 40, 12]]].forEach(([t, card, rect], i) => p.label(t, 2410, 185 + i * 22, { card, rect }));
-  p.say('names on the panel', 2410, 160);
+  [['SLICES', 'File', [176, 141, 30, 12]], ['CUT', 'File', [176, 154, 30, 12]], ['PITCH', 'Pads', [19, 131, 40, 12]], ['LEVEL', 'Pads', [62, 131, 40, 12]]].forEach(([t, card, rect], i) => p.label(t, 2440, 185 + i * 22, { card, rect }));
+  p.say('names on the panel', 2440, 160);
 
   // 8. pictures
-  p.block('Pictures', 'What the panel shows. Each picture is the same commented script (face.js) told which part it draws. Each hears every value (r ---face). The window and the pads answer clicks; Play lets clicks through to its tab.', 30, 1260, 1240, 330, PINK);
+  p.block('Pictures', 'What the panel shows. Each picture is the same commented script (face.js) told which part it draws. Each hears every value (r ---face). The window and the pads answer clicks; Play and the Rhythm tiles let clicks through to the controls under them.', 30, 1260, 1340, 330, PINK);
   const pics = [ // role, section, panel rect, over a control?, where its clicks go
-    ['file', 'File', [19, 6, 253, 160], true], ['bytes', 'Read', [19, 6, 152, 44], true], ['window', 'Read', [19, 74, 152, 40], false, 'offsetset'], ['pads', 'Pads', [19, 6, 126, 94], false, 'pad'], ['mode', 'Pads', [19, 104, 126, 20], true]];
+    ['file', 'File', [19, 6, 253, 160], true], ['bytes', 'Read', [19, 6, 152, 44], true], ['window', 'Read', [19, 74, 152, 40], false, 'offsetset'], ['pads', 'Pads', [19, 6, 126, 94], false, 'pad'], ['mode', 'Pads', [19, 104, 170, 20], true],
+    ['rhy', 'Pads', [150, 6, 39, 94], true]];
   let px = 50;
   pics.forEach(([role, card, rect, over, back]) => {
     const id = p.script('face_' + role + '.js', "var ROLE = '" + role + "';\n" + read('face.js'), px, 1380, rect[2], rect[3], { io: [1, 1], ui: true, more: { varname: 'face_' + role, presentation: 1, panel: [card, rect, 0], ...(over ? { ignoreclick: 1 } : {}) } });
-    if (role === 'mode') p.toFront(id);
+    if (role === 'mode' || role === 'rhy') p.toFront(id);
     p.wire(p.obj('r ---face', px, 1340), 0, id); p.say(role, px, 1380 + rect[3] + 4);
     if (back) p.wire(id, 0, p.obj('s ---' + back, px, 1380 + rect[3] + 30, { note: back === 'pad' ? 'to block 4' : 'to Offset' }));
     px += rect[2] + 70;
   });
   p.toFront(drop); // the drop zone lies over the file picture
-  return [p, p.finish(1290, 810)];
+  return [p, p.finish(1290, 1010)];
 }
 
 const [p, patcher] = build(), bad = T.check(p, patcher);

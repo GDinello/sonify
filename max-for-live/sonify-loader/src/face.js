@@ -2,15 +2,18 @@
 //   file    the drop strip (file, first bytes, name), the waveform with its slices, a keyboard strip under it, the status
 //   bytes   the first bytes at the offset and the numbers the chosen encoding makes of them
 //   window  the whole file as a bar, with the part that is read; drag it to move the offset
-//   pads    16 pads with a picture of each slice; the sounding one lit; click one to hear it
-//   mode    pictures for Shot, Gate and Loop, over the Play tab (clicks pass through)
-// In: the script's news (file, status, wave, marks, padwave, bytes, filesize, overview), the controls' values by name, lit.
+//   pads    16 pads with a picture of each slice; the sounding one lit; click one to hear it.
+//           In Rhythm mode: the 16 steps of the beat, each with the slice it plays, lit as Live plays
+//   mode    pictures for Shot, Gate, Loop and Rhythm, over the Play tab (clicks pass through)
+//   rhy     the HITS, CHOP and GLITCH tiles of Rhythm, over their number boxes (drags pass through)
+// In: the script's news (file, status, wave, marks, padwave, bytes, filesize, overview), the beat (beat), the controls' values
+//     by name, lit (the slice that sounds) and step (the 16th of Rhythm, -1 when it isn't playing).
 // Out: window: a new offset in bytes. pads: "pad <key> <velocity>".
 autowatch = 1; inlets = 1; outlets = 1;
 mgraphics.init(); mgraphics.relative_coords = 0; mgraphics.autofill = 0;
 
-var V = { enc: 2, order: 0, chans: 0, offset: 0, rate: 48000, length: 30, slices: 2, cut: 0, mode: 0, pitch: 0, level: 0, rev: 0, lit: 0, filesize: 0 };
-var D = { file: null, status: '', wave: [], marks: [], padwave: [], bytes: [], overview: [] };
+var V = { enc: 2, order: 0, chans: 0, offset: 0, rate: 48000, length: 30, slices: 2, cut: 0, mode: 0, pitch: 0, level: 0, rev: 0, lit: 0, filesize: 0, rhits: 50, rchop: 2, rglitch: 1, rlock: 0, step: -1 };
+var D = { file: null, status: '', wave: [], marks: [], padwave: [], bytes: [], overview: [], beat: [] };
 var BPS = [1, 1, 2, 3, 4, 4, 8, 1, 1], SLICES = [4, 8, 16, 32], NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 var GREEN = [0.243, 0.878, 0.498], PINK = [1, 0.31, 0.847], AMBER = [1, 0.78, 0.45], INK = [0.925, 0.925, 0.957], SOFT = [0.56, 0.565, 0.65], DIM = [0.42, 0.42, 0.5];
 var WELL = [0.059, 0.059, 0.082], LINE = [0.2, 0.204, 0.29], DARK = [0.063, 0.063, 0.094];
@@ -29,7 +32,7 @@ function note(k) { return NOTES[k % 12] + (Math.floor(k / 12) - 2); }   // Live'
 function onclick(x, y) {
   var W = mgraphics.size[0], H = mgraphics.size[1];
   if (ROLE === 'window' && V.filesize > 0) outlet(0, Math.max(0, Math.min(V.filesize - 1, Math.round(x / W * V.filesize))));
-  if (ROLE === 'pads') { var i = pad(x, y, W, H); if (i >= 0) { pressed = i; outlet(0, 'pad', 36 + i, 100); mgraphics.redraw(); } }
+  if (ROLE === 'pads' && (V.mode | 0) !== 3) { var i = pad(x, y, W, H); if (i >= 0) { pressed = i; outlet(0, 'pad', 36 + i, 100); mgraphics.redraw(); } }
 }
 function ondrag(x, y, but) {
   var W = mgraphics.size[0];
@@ -123,6 +126,35 @@ function paint() {
       text(Math.round(V.filesize / 1024) + ' KB in all · reads ' + Math.round(span * 100) + ' %', W, 38, 6.5, SOFT, 'end');
     } else text('drag here to move through the file', 0, 38, 6.5, DIM);
   }
+  else if (ROLE === 'pads' && (V.mode | 0) === 3) {
+    // Rhythm: two rows of eight steps; a hit is a bar as tall as its strength, with the slice it plays under it
+    var sw = W / 8, sh = (H - 14) / 2, B = D.beat, live = V.step;
+    for (i = 0; i < 16; i++) {
+      var sx = (i % 8) * sw, sy = Math.floor(i / 8) * (sh + 2), acc = B.length === 32 ? B[i] : (i % 4 ? 0 : 1), sl = B.length === 32 ? B[16 + i] : i, now = live === i;
+      box(sx + 0.5, sy + 0.5, sw - 1, sh - 1, 3, [now ? AMBER : WELL, now ? 0.3 : 1], [acc > 0 ? AMBER : LINE, acc > 0 ? 0.9 : 1]);
+      if (acc > 0) {
+        var bh = (sh - 14) * acc; rgb(now ? INK : AMBER); mgraphics.rectangle(sx + 3, sy + sh - 11 - bh, sw - 6, bh); mgraphics.fill();
+        text(String(sl + 1), sx + sw / 2, sy + sh - 3, 5.5, now ? INK : SOFT, 'middle');
+      }
+      if (i % 4 === 0) { rgb(SOFT, 0.6); mgraphics.rectangle(sx + 1, sy + 1, 1, 3); mgraphics.fill(); }
+    }
+    text(live >= 0 ? 'STEP ' + (live + 1) + ' OF 16' : 'PLAYS WHILE LIVE PLAYS', 0, H - 2, 6, live >= 0 ? AMBER : SOFT);
+    text(V.rlock ? 'LOCKED' : 'NEW EACH BAR', W, H - 2, 6, V.rlock ? AMBER : DIM, 'end');
+  }
+  else if (ROLE === 'rhy') {
+    // three tiles: what Hits, Chop and Glitch do, each with its value; dimmed outside Rhythm mode
+    var th = (H - 6) / 3, on3 = (V.mode | 0) === 3, names3 = ['HITS', 'CHOP', 'GLITCH'], vals = [V.rhits / 100, V.rchop / 5, V.rglitch / 5], shown = [Math.round(V.rhits) + '%', String(V.rchop | 0), String(V.rglitch | 0)];
+    for (i = 0; i < 3; i++) {
+      var ty = i * (th + 3), c3 = on3 ? AMBER : SOFT;
+      box(0.5, ty + 0.5, W - 1, th - 1, 4, [WELL, 1], [on3 ? AMBER : LINE, on3 ? 0.7 : 1]);
+      text(names3[i], 3, ty + 8, 5.5, c3);
+      rgb(c3, on3 ? 1 : 0.5);
+      if (i === 0) { for (var k = 0; k < 6; k++) if (k % 2 === 0 || k / 6 < vals[0]) mgraphics.rectangle(3 + k * 4.5, ty + 12, 2, 8 * (k % 2 ? 0.55 : 1)); mgraphics.fill(); }
+      else if (i === 1) { for (k = 0; k < 4; k++) mgraphics.rectangle(3 + k * 6 + (k > 1 && vals[1] > 0 ? -3 : 0), ty + 12, 1.5, 8); mgraphics.fill(); }
+      else { for (k = 0; k < 4; k++) mgraphics.rectangle(3 + k * 6, ty + 12 + (k % 2 && vals[2] > 0 ? 3 : 0), 1.5, k % 2 && vals[2] > 0 ? 5 : 8); mgraphics.fill(); }
+      text(shown[i], W - 3, ty + th - 4, 6.5, on3 ? INK : SOFT, 'end');
+    }
+  }
   else if (ROLE === 'pads') {
     var pw = W / 4, ph = H / 4, ns = SLICES[V.slices | 0] || 16;
     for (i = 0; i < 16; i++) {
@@ -134,16 +166,17 @@ function paint() {
     if (ns > 16) text('+16 ABOVE', W - 3, 8, 5.5, AMBER, 'end');
   }
   else if (ROLE === 'mode') {
-    var tw = W / 3, names = ['SHOT', 'GATE', 'LOOP'];
-    for (i = 0; i < 3; i++) {
+    var tw = W / 4, names = ['SHOT', 'GATE', 'LOOP', 'RHYTHM'];
+    for (i = 0; i < 4; i++) {
       var on = (V.mode | 0) === i, c = on ? AMBER : SOFT, x = i * tw, m = H / 2;
       box(x + 1, 0.5, tw - 2, H - 1, 5, [on ? AMBER : WELL, on ? 0.18 : 1], [on ? AMBER : LINE, 1]);
       rgb(c); mgraphics.set_line_width(1.3);
       if (i === 0) { mgraphics.move_to(x + 6, m); mgraphics.line_to(x + 16, m); mgraphics.move_to(x + 13, m - 3); mgraphics.line_to(x + 16, m); mgraphics.line_to(x + 13, m + 3); }
       else if (i === 1) { mgraphics.move_to(x + 6, m + 3); mgraphics.line_to(x + 6, m - 3); mgraphics.line_to(x + 16, m - 3); mgraphics.line_to(x + 16, m + 3); }
-      else { mgraphics.arc(x + 11, m, 4, 0, Math.PI * 2); mgraphics.move_to(x + 15, m - 1); mgraphics.line_to(x + 15, m + 1); }
+      else if (i === 2) { mgraphics.arc(x + 11, m, 4, 0, Math.PI * 2); mgraphics.move_to(x + 15, m - 1); mgraphics.line_to(x + 15, m + 1); }
+      else { for (var b = 0; b < 4; b++) { mgraphics.move_to(x + 5 + b * 3.4, m + 4); mgraphics.line_to(x + 5 + b * 3.4, m + 4 - (b % 2 ? 4 : 8)); } }
       mgraphics.stroke();
-      text(names[i], x + 19, m + 3, 6.5, c);
+      text(names[i], x + 19, m + 3, i === 3 ? 5.5 : 6.5, c);
     }
   }
 }
