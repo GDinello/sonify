@@ -72,6 +72,11 @@ h1{font-family:var(--f-display);font-weight:800;font-size:34px;line-height:1;mar
 .btn.rec.on{background:var(--bad);border-color:var(--bad);color:#fff;font-variant-numeric:tabular-nums}
 .btn.rec.on::before{background:#fff;border-radius:2px}
 #recSrc{border:1px solid var(--line);background:var(--panel);border-radius:6px;padding:6px 8px}
+.updbar{position:fixed;left:0;right:0;top:0;z-index:70;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;background:var(--ink);color:var(--bg);font-size:13px;
+  padding:calc(10px + env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) 10px max(16px,env(safe-area-inset-left,0px))}
+.updbar span{flex:1 1 220px;min-width:0}
+.updbar .btn{background:transparent;color:var(--bg);border-color:color-mix(in srgb,var(--bg) 45%,transparent)}
+.updbar .btn.go{background:var(--acc);border-color:var(--acc);color:var(--bg)}
 .takes{display:flex;flex-direction:column;gap:6px}
 .takes:empty::before{content:"No takes yet.";color:var(--muted);font-size:13px}
 .take{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:6px;padding:4px 6px 4px 10px;background:var(--bg)}
@@ -1383,9 +1388,15 @@ const SESSION_DB = { open: () => new Promise((ok, no) => { const r = indexedDB.o
 let autoT = 0, restoring = false;
 function scheduleAutosave() {
   if (restoring || S.recording || !S.bytes || !('indexedDB' in window)) return;
-  clearTimeout(autoT); autoT = setTimeout(async () => {
-    try { const db = await SESSION_DB.open(), data = packSession(false); await new Promise((ok, no) => { const tx = db.transaction('s', 'readwrite'); tx.objectStore('s').put(data, 'last'); tx.oncomplete = ok; tx.onerror = () => no(tx.error); }); db.close(); } catch (e) {}
-  }, 1500);
+  clearTimeout(autoT); autoT = setTimeout(autosaveNow, 1500);
+}
+// also save right away when the app is hidden or closed, so the last edit is never lost
+document.addEventListener('visibilitychange', () => { if (document.hidden) autosaveNow(); });
+addEventListener('pagehide', () => { autosaveNow(); });
+async function autosaveNow() {
+  if (restoring || S.recording || !S.bytes || !('indexedDB' in window)) return;
+  clearTimeout(autoT);
+  try { const db = await SESSION_DB.open(), data = packSession(false); await new Promise((ok, no) => { const tx = db.transaction('s', 'readwrite'); tx.objectStore('s').put(data, 'last'); tx.oncomplete = ok; tx.onerror = () => no(tx.error); }); db.close(); } catch (e) {}
 }
 async function resumeSession() {
   if (!('indexedDB' in window)) return false;
@@ -2188,6 +2199,40 @@ $('sizeBtn').onclick = e => { e.stopPropagation(); const on = !$('stage').classL
 try { if (localStorage.getItem('sonify-tall') === '1') setTall(true); } catch (err) {}
 try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw); } catch (e) {}
 new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+/* ---------- update check (self-hosted copies only) ----------
+   Compares this page's own scripts and styles with the copy online, so a new version is noticed without version
+   numbers. Home Screen apps on iPhone otherwise keep showing an old copy. Reloading keeps the session. */
+(() => {
+  if (window.claude || !/^https?:$/.test(location.protocol)) return;
+  const sig = doc => { let h = 2166136261; const t = [...doc.querySelectorAll('script:not([src]),style')].map(e => e.textContent).join('\u0000');
+    for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36) + ':' + t.length; };
+  const mine = sig(document);
+  if (/[?&]v=\d+/.test(location.search)) { try { history.replaceState(null, '', location.pathname + location.hash); } catch (e) {} } // a reload from the bar adds ?v=…; tidy it away
+  let last = 0, shown = false, dismissed = '';
+  async function check() {
+    if (shown || document.hidden || Date.now() - last < 60000) return;
+    last = Date.now();
+    try {
+      const r = await fetch(location.pathname + '?v=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return;
+      const theirs = sig(new DOMParser().parseFromString(await r.text(), 'text/html'));
+      if (theirs !== mine && theirs !== dismissed) show(theirs);
+    } catch (e) {}
+  }
+  function show(theirs) {
+    shown = true;
+    const bar = document.createElement('div'); bar.className = 'updbar'; bar.setAttribute('role', 'status');
+    const msg = document.createElement('span'); msg.textContent = 'A new version of Sonify is available. Your session is kept: Sonify reopens where you left off.';
+    const go = document.createElement('button'); go.className = 'btn go'; go.textContent = 'Reload';
+    go.onclick = async () => { go.disabled = true; if (REC.on) stopRec(); await autosaveNow(); location.href = location.pathname + '?v=' + Date.now() + location.hash; };
+    const later = document.createElement('button'); later.className = 'btn'; later.textContent = 'Later';
+    later.onclick = () => { dismissed = theirs; shown = false; bar.remove(); };
+    bar.append(msg, go, later); document.body.appendChild(bar);
+  }
+  setTimeout(check, 2500);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+  window.addEventListener('pageshow', e => { if (e.persisted) check(); });
+  setInterval(check, 30 * 60 * 1000);
+})();
 renderPads();
 receiveHandoff().then(async ok => { if (!ok && !(await resumeSession())) makeSample(); });
 })();
