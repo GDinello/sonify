@@ -37,8 +37,13 @@ Open any file in the browser and hear its raw bytes as sound, like Audacity's
   after. It cuts the source into pieces (on its beat when it has a steady pulse, short grains
   otherwise) and strings them into a new sequence, following the original order or jumping to
   similar-sounding pieces; higher variation remixes more freely and adds small glitches.
+- **Picture → sound**: paints any picture into the spectrogram (bright = loud, top = high). From
+  Databender, Send to Sonify "as a spectrogram" does the same. The spectrogram can also be saved
+  as a PNG or sent to Databender as a picture.
+- **Sound effects**: dub delay and freeze reverb (their tails ring on past the selection),
+  spectral freeze, robotize and decay into data.
 - Paint on the spectrogram: **Erase** removes the frequencies under the brush, **Boost**
-  makes them up to 12 dB louder. Each stroke is one undoable edit.
+  makes them up to 12 dB louder, **Paint tones** adds new tones where you paint. Each stroke is one undoable edit.
 - **Send to Databender** (on the GitHub Pages site): writes the sound back into the file's
   bytes in the same encoding and opens the result as a picture in
   [Databender](https://gdinello.github.io/databender/). Databender's **Send to Sonify** does the

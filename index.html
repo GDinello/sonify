@@ -254,9 +254,12 @@ details.panel>summary:hover h2{color:var(--acc)}
         <button id="tSelect" data-tool="select" aria-pressed="true" title="Drag to select, click to play">Select</button>
         <button id="tErase" data-tool="erase" aria-pressed="false" title="Paint on the spectrogram to remove those frequencies">Erase</button>
         <button id="tBoost" data-tool="boost" aria-pressed="false" title="Paint on the spectrogram to make those frequencies louder (up to +12 dB)">Boost</button>
+        <button id="tAdd" data-tool="add" aria-pressed="false" title="Paint new tones onto the spectrogram: a stroke sweeping up becomes a rising tone">Paint tones</button>
       </div>
       <label for="bSize">brush <input type="range" id="bSize" min="4" max="60" value="16"></label>
       <label for="bAmt">strength <input type="range" id="bAmt" min="10" max="100" value="100"></label>
+      <button class="btn" id="specPng" title="Save the spectrogram as a picture">Save PNG</button>
+      <button class="btn" id="specToDb" hidden title="Open the spectrogram as a picture in Databender">To Databender</button>
     </div>
     <div class="statusrow">
       <div class="transport">
@@ -287,8 +290,12 @@ details.panel>summary:hover h2{color:var(--acc)}
           <div class="pair"><input type="number" id="gBpm" min="40" max="300" step="1" placeholder="random"><span class="unit">BPM</span></div></div>
         <div class="field"><label for="gSeed">Seed</label>
           <div class="pair"><input type="number" id="gSeed" min="1" max="999999" value="1"><button class="btn" id="gNew" title="Pick a new random seed and generate">New seed</button></div></div>
-        <div class="erow"><button class="btn primary" id="gBtn">Generate</button></div>
-        <p class="hint">Draws a random picture and plays its raw pixels, the way the sample does: vertical stripes turn into pitches, things that change down the picture turn into rhythm. <b>Tones</b> stacks stripes into chords, <b>Drones</b> uses slow gradients, <b>Rhythm</b> chops a random picture's bytes into gated slices, stutters and clicks on a looping beat, <b>Noise</b> crackles. For Rhythm you can set the tempo; leave it blank for a random one. The same style, length, tempo and seed always make the same data.</p>
+        <div class="erow"><button class="btn primary" id="gBtn">Generate</button>
+          <span class="sep"></span>
+          <button class="btn" id="picBtn" title="Turn a picture into sound, so the picture shows up in the spectrogram">Picture → sound…</button>
+          <label class="check" title="For dark pictures on a light background"><input type="checkbox" id="picInv"> invert</label>
+          <input type="file" id="picIn" accept="image/*" hidden></div>
+        <p class="hint">Draws a random picture and plays its raw pixels, the way the sample does: vertical stripes turn into pitches, things that change down the picture turn into rhythm. Picture → sound paints a picture into the spectrogram (bright = loud, top = high), lasting the chosen length. <b>Tones</b> stacks stripes into chords, <b>Drones</b> uses slow gradients, <b>Rhythm</b> chops a random picture's bytes into gated slices, stutters and clicks on a looping beat, <b>Noise</b> crackles. For Rhythm you can set the tempo; leave it blank for a random one. The same style, length, tempo and seed always make the same data.</p>
       </div>
     </details>
     <details class="panel fold" id="pEdit" open>
@@ -591,6 +598,11 @@ function scheduleSpec() {
 function buildSpec() {
   const W = sc.width, H = sc.height; if (!W || !H) return;
   if (!S.chans.length) { specKey = ''; specImg.width = 1; drawSpecFrame(); return; }
+  renderSpec(specImg, W, H, true);
+  specKey = [W, H, S.chans[0].length, specLog].join('|'); specImg._src = S.chans[0];
+  drawSpecFrame();
+}
+function renderSpec(target, W, H, labels) {
   const len = S.chans[0].length, N = len >= 8192 ? 2048 : len >= 2048 ? 1024 : 256, half = N / 2, nyq = S.rate / 2;
   const win = new Float32Array(N); for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
   const cols = new Array(W), re = new Float32Array(N), im = new Float32Array(N), nch = S.chans.length;
@@ -610,8 +622,8 @@ function buildSpec() {
     const f0 = specLog ? fmin * (nyq / fmin) ** u0 : u0 * nyq, f1 = specLog ? fmin * (nyq / fmin) ** u1 : u1 * nyq;
     rows[y * 2] = f0 / nyq * half; rows[y * 2 + 1] = f1 / nyq * half;
   }
-  specImg.width = W; specImg.height = H;
-  const ictx = specImg.getContext('2d'), img = ictx.createImageData(W, H), d = img.data, range = 80;
+  target.width = W; target.height = H;
+  const ictx = target.getContext('2d'), img = ictx.createImageData(W, H), d = img.data, range = 80;
   for (let x = 0; x < W; x++) {
     const col = cols[x];
     for (let y = 0; y < H; y++) {
@@ -624,6 +636,7 @@ function buildSpec() {
     }
   }
   ictx.putImageData(img, 0, 0);
+  if (!labels) return;
   // frequency labels
   const dpr = window.devicePixelRatio || 1;
   ictx.font = (10 * dpr) + 'px "DM Mono", ui-monospace, monospace'; ictx.textAlign = 'right'; ictx.textBaseline = 'middle';
@@ -641,8 +654,6 @@ function buildSpec() {
   }
   ictx.textBaseline = 'top'; { const lab = (nyq >= 1000 ? (nyq / 1000).toFixed(nyq % 1000 ? 1 : 0) + 'k' : nyq) + ' Hz', tw = ictx.measureText(lab).width; ictx.fillStyle = 'rgba(5,8,6,.7)'; ictx.fillRect(W - tw - 7 * dpr, 2 * dpr, tw + 6 * dpr, 13 * dpr); ictx.fillStyle = 'rgba(205,240,215,.95)'; }
   ictx.fillText((nyq >= 1000 ? (nyq / 1000).toFixed(nyq % 1000 ? 1 : 0) + 'k' : nyq) + ' Hz', W - 4 * dpr, 4 * dpr);
-  specKey = [W, H, len, specLog].join('|'); specImg._src = S.chans[0];
-  drawSpecFrame();
 }
 /* spectral brush: each stroke is stored as points in (time fraction, height on the scale it was drawn in),
    so it replays on any re-import. It's applied with a short-time FFT: only frames under the brush are
@@ -651,6 +662,21 @@ const SP = { tool: 'select', stroke: null, hover: null };
 function specU(fn, op) { return op.log ? Math.log(Math.max(fn, op.fminR) / op.fminR) / Math.log(1 / op.fminR) : fn; }
 function applySpectral(op) {
   const len = S.chans[0]?.length || 0; if (len < 64) return;
+  if (op.mode === 'add') { // each brush point is a short sine grain (plus two softer neighbours across the brush height); phase follows absolute time, so a held line is one steady tone
+    const SR = S.rate, nyq = SR / 2, hw = Math.max(64, Math.round(op.rt * len)), add = new Float32Array(len), wsum = new Float32Array(len);
+    const fromU = u => (op.log ? op.fminR * (1 / op.fminR) ** Math.max(0, Math.min(1, u)) : Math.max(0, Math.min(1, u))) * nyq;
+    for (const [tf, u] of op.pts) {
+      const c = Math.round(tf * len), parts = [[u, 1], [u - op.ru * 0.4, 0.4], [u + op.ru * 0.4, 0.4]].map(([uu, g]) => [2 * Math.PI * fromU(uu) / SR, g]);
+      for (let i = Math.max(0, c - hw); i < Math.min(len, c + hw); i++) {
+        const w = 0.5 + 0.5 * Math.cos(Math.PI * (i - c) / hw); let v = 0; for (const [om, g] of parts) v += Math.sin(om * i) * g;
+        add[i] += v * w / 1.8; wsum[i] += w;
+      }
+    }
+    let pk = 0; for (const ch of S.chans) for (const v of ch) pk = Math.max(pk, Math.abs(v));
+    const A = op.amt * Math.max(0.05, pk) * 0.8;
+    S.chans.forEach(ch => { for (let i = 0; i < len; i++) if (wsum[i]) { const v = ch[i] + add[i] / Math.max(1, wsum[i]) * A; ch[i] = v > 1 ? 1 : v < -1 ? -1 : v; } });
+    specImg._src = null; return;
+  }
   const N = 1024, half = N / 2, hop = N / 4, win = new Float32Array(N);
   for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
   const uK = new Float32Array(half + 1); for (let k = 0; k <= half; k++) uK[k] = specU(k / half, op);
@@ -683,7 +709,7 @@ function applySpectral(op) {
   specImg._src = null; // the samples changed in place, so the spectrogram must be rebuilt
 }
 function setTool(t) {
-  SP.tool = t; ['select', 'erase', 'boost'].forEach(n => $('t' + n[0].toUpperCase() + n.slice(1)).setAttribute('aria-pressed', n === t));
+  SP.tool = t; ['select', 'erase', 'boost', 'add'].forEach(n => $('t' + n[0].toUpperCase() + n.slice(1)).setAttribute('aria-pressed', n === t));
   $('stage').classList.toggle('painting', t !== 'select'); SP.hover = null; drawSpecFrame();
 }
 document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool));
@@ -740,14 +766,66 @@ function drawSpecFrame() {
   const len = S.chans[0].length, pos = playPos();
   if (pos > 0 || P.src) { const x = Math.round(vx(pos * S.rate / len)); sg.fillStyle = '#ffffff'; sg.fillRect(x - dpr, 0, 2 * dpr, H); }
   if (SP.tool !== 'select') {
-    const rad = +$('bSize').value * dpr, boost = SP.tool === 'boost';
+    const rad = +$('bSize').value * dpr, boost = SP.tool === 'boost', add = SP.tool === 'add';
     if (SP.stroke) {
-      sg.fillStyle = boost ? 'rgba(255,250,200,.30)' : 'rgba(0,0,0,.55)';
+      sg.fillStyle = add ? 'rgba(120,220,255,.35)' : boost ? 'rgba(255,250,200,.30)' : 'rgba(0,0,0,.55)';
       for (const [x, y] of SP.stroke.px) { sg.beginPath(); sg.arc(x * W, y * H, rad, 0, Math.PI * 2); sg.fill(); }
     }
-    if (SP.hover) { sg.strokeStyle = boost ? '#fff6b0' : '#3ee07f'; sg.lineWidth = 1.5 * dpr; sg.beginPath(); sg.arc(SP.hover[0] * W, SP.hover[1] * H, rad, 0, Math.PI * 2); sg.stroke(); }
+    if (SP.hover) { sg.strokeStyle = add ? '#8fe3ff' : boost ? '#fff6b0' : '#3ee07f'; sg.lineWidth = 1.5 * dpr; sg.beginPath(); sg.arc(SP.hover[0] * W, SP.hover[1] * H, rad, 0, Math.PI * 2); sg.stroke(); }
   }
 }
+/* spectrogram → picture: a clean render (no labels), about 4 px per 10 ms of sound, saved or sent to Databender */
+function specPng() {
+  if (!S.chans.length) return null;
+  const c = document.createElement('canvas'), W = Math.max(400, Math.min(2400, Math.round(S.chans[0].length / S.rate * 160))), H = 600;
+  const v = S.view; S.view = [0, 1]; renderSpec(c, W, H, false); S.view = v;
+  return new Promise(r => c.toBlob(r, 'image/png'));
+}
+$('specPng').onclick = async () => { const blob = await specPng(); if (blob) saveFile(blob, S.name.replace(/^sample:.*/, 'sample').replace(/\.[^.]+$/, '').replace(/[^\w.-]+/g, '_') + '-spectrogram.png', false); };
+$('specToDb').onclick = async () => {
+  const w = window.open('', '_blank'), blob = await specPng(); if (!blob) { if (w) w.close(); return; }
+  try {
+    await HANDOFF.put('to-databender', { bytes: new Uint8Array(await blob.arrayBuffer()), note: 'This is Sonify’s spectrogram as a picture: time runs left to right, pitch bottom to top.', name: S.name.replace(/^(picture|generated|sample) · |^sample:.*/, '').replace(/\.[^.]+$/, '') + ' spectrogram', at: Date.now() });
+    const url = new URL('../databender/?handoff=1', location.href).href; if (w) w.location.href = url; else location.href = url;
+  } catch (e) { if (w) w.close(); toast('Couldn’t hand the picture over: ' + (e.message || e)); }
+};
+/* picture → sound: each column is a moment, each row a frequency on the spectrogram's current scale; brightness sets the level.
+   Bins keep a steady phase advance, so a flat bright line becomes one clean tone instead of noise. */
+async function pictureToSound(blob, name) {
+  setStatus('busy', 'Painting the picture into sound');
+  let bmp; try { bmp = await createImageBitmap(blob); } catch (e) { setStatus('bad', 'Couldn’t read that picture'); toast('That file couldn’t be read as a picture.'); return; }
+  const iw = Math.min(800, bmp.width), ih = Math.min(400, bmp.height), c = document.createElement('canvas'); c.width = iw; c.height = ih;
+  const g = c.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, iw, ih); g.drawImage(bmp, 0, 0, iw, ih);
+  const px = g.getImageData(0, 0, iw, ih).data, inv = $('picInv').checked, lum = new Float32Array(iw * ih);
+  for (let i = 0; i < iw * ih; i++) { const l = (0.2126 * px[i * 4] + 0.7152 * px[i * 4 + 1] + 0.0722 * px[i * 4 + 2]) / 255; lum[i] = inv ? 1 - l : l; }
+  const SR = getRate(), total = Math.round(+$('gLen').value * SR), N = 2048, half = N / 2, hop = N / 4, nyq = SR / 2, fmin = Math.max(20, SR / N);
+  const rowOf = new Float32Array(half + 1); // which picture row each frequency bin reads (or -1 off the picture)
+  for (let k = 1; k <= half; k++) { const f = k / half * nyq, u = specLog ? Math.log(f / fmin) / Math.log(nyq / fmin) : f / nyq; rowOf[k] = u < 0 || u > 1 ? -1 : (1 - u) * (ih - 1); }
+  const win = new Float32Array(N); for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
+  const out = new Float32Array(total + N), re = new Float32Array(N), im = new Float32Array(N), ph = new Float32Array(half + 1).map(() => Math.random() * 2 * Math.PI);
+  const frames = Math.ceil(total / hop);
+  for (let f = 0; f < frames; f++) {
+    const x = Math.min(iw - 1, f / frames * iw), x0 = Math.floor(x);
+    re.fill(0); im.fill(0);
+    for (let k = 1; k < half; k++) {
+      ph[k] += 2 * Math.PI * k * hop / N; const r = rowOf[k]; if (r < 0) continue;
+      const y0 = Math.floor(r), fy = r - y0, b = lum[y0 * iw + x0] * (1 - fy) + lum[Math.min(ih - 1, y0 + 1) * iw + x0] * fy;
+      if (b < 0.04) continue;
+      const mag = 10 ** ((b - 1) * 3); // 60 dB from black to white
+      re[k] = mag * Math.cos(ph[k]); im[k] = mag * Math.sin(ph[k]); re[N - k] = re[k]; im[N - k] = -im[k];
+    }
+    fft(re, im, N, true);
+    for (let i = 0; i < N; i++) out[f * hop + i] += re[i] * win[i];
+    if (f % 200 === 0) await new Promise(r => setTimeout(r, 0));
+  }
+  let pk = 0; for (let i = 0; i < total; i++) pk = Math.max(pk, Math.abs(out[i]));
+  const sig = out.subarray(0, total); if (pk > 0) for (let i = 0; i < total; i++) sig[i] = sig[i] / pk * 0.9;
+  $('enc').value = 's16'; $('endian').value = 'le'; $('chans').value = '1'; $('offset').value = 44; $('amount').value = 100; $('rate').value = SR;
+  load(pcmWav([sig], SR), 'picture · ' + name.replace(/^picture · /, '').replace(/\.[^.]+$/, '') + '.wav');
+  toast('The picture is now in the spectrogram' + (specLog ? ' (log scale)' : '') + '. Bright parts are loud, the top is high.');
+}
+$('picBtn').onclick = () => $('picIn').click();
+$('picIn').onchange = e => { const f = e.target.files[0]; if (f) pictureToSound(f, f.name || 'picture'); e.target.value = ''; };
 $('specMode').addEventListener('pointerdown', e => e.stopPropagation());
 $('specMode').onclick = e => { e.stopPropagation(); specLog = !specLog; $('specMode').textContent = specLog ? 'log scale' : 'linear scale'; scheduleSpec(); };
 function computePeaks(W) {
@@ -1054,7 +1132,7 @@ $('recBtn').onclick = () => {
 };
 
 const CAN_HANDOFF = !window.claude && /^https?:$/.test(location.protocol) && 'indexedDB' in window;
-if (CAN_HANDOFF) $('toDbBtn').hidden = false;
+if (CAN_HANDOFF) { $('toDbBtn').hidden = false; $('specToDb').hidden = false; }
 $('toDbBtn').onclick = async () => {
   if (!S.chans.length) { toast('Open a file first.'); return; }
   const w = window.open('', '_blank'); // opened now, while the click still counts, then pointed at Databender
@@ -1096,6 +1174,7 @@ async function receiveHandoff() {
   try { history.replaceState(null, '', location.pathname); } catch (e) {}
   let h = null; try { h = await HANDOFF.take('to-sonify'); } catch (e) {}
   if (!h || !h.bytes) { toast('Nothing was waiting to be opened. Send it again from Databender.'); return false; }
+  if (h.kind === 'spectro') { await pictureToSound(new Blob([h.bytes]), h.name || 'from databender'); return true; }
   $('enc').value = 'u8'; $('chans').value = '1'; $('amount').value = 100; $('offset').value = h.offset || 0;
   load(h.bytes instanceof Uint8Array ? h.bytes : new Uint8Array(h.bytes), h.name || 'from databender');
   toast(h.kind === 'bmp' ? 'Opened the picture’s raw pixels from Databender, skipping its ' + (h.offset || 0) + '-byte header. Edit, then Send to Databender.' : 'Opened the file from Databender. Its header is skipped.');
