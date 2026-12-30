@@ -1,0 +1,141 @@
+// SONIFY LOADER: plays slices of the loaded file from MIDI notes, like pads on a sampler.
+// In:  in1 = unused (the gen~ needs one inlet for its messages).
+// Out: out1, out2 = the sound; out3 = the slice that sounds now, counted from 1 (0 = silence), for the picture.
+// Messages: key, vel, then go (a counter: each new value is one note on or off). frames, nslices and brate come
+// from the script after loading; pitch (semitones), level (dB), mode (0 one shot, 1 gate, 2 loop), rev, base from the panel.
+// snd and cuts are bound to the device's buffer~s by message ("snd <name>"): snd holds the sound (2 channels),
+// cuts holds where each slice starts, in frames, with the end of the sound after the last one.
+// Monophonic: a new note fades the old one out in 6 ms while the new one fades in, so retriggers don't click.
+Param go(0);
+Param key(60);
+Param vel(0);
+Param frames(0);
+Param nslices(16);
+Param brate(48000);
+Param pitch(0);
+Param level(0);
+Param mode(0);
+Param rev(0);
+Param base(36);
+Buffer snd("sonify_loader_snd");
+Buffer cuts("sonify_loader_cuts");
+History lastgo(0);
+History cur(0);        // which voice plays the newest note: 0 = A, 1 = B
+History Aon(0);     // voice A: 1 while it sounds
+History Apos(0);    // read position in frames
+History As(0);      // slice start
+History Ae(0);      // slice end
+History Aenv(0);    // 0..1 fade in and out
+History Arel(0);    // 1 = fading out
+History Akey(0);    // the note that started it
+History Aamp(0);    // from the velocity
+History Asl(0);     // which slice, from 1
+History Bon(0);     // voice B: 1 while it sounds
+History Bpos(0);    // read position in frames
+History Bs(0);      // slice start
+History Be(0);      // slice end
+History Benv(0);    // 0..1 fade in and out
+History Brel(0);    // 1 = fading out
+History Bkey(0);    // the note that started it
+History Bamp(0);    // from the velocity
+History Bsl(0);     // which slice, from 1
+
+// read the sound between two frames (straight line between them); outside the sound = silence
+rd(p, c, n) {
+	i = floor(p);
+	f = p - i;
+	a = i >= 0 && i < n ? peek(snd, i, c) : 0;
+	b = i + 1 >= 0 && i + 1 < n ? peek(snd, i + 1, c) : 0;
+	return a + (b - a) * f;
+}
+
+n = max(1, frames);
+ns = clamp(floor(nslices), 1, 64);
+spd = brate / samplerate * pow(2, clamp(pitch, -48, 48) / 12);
+att = 1 / (0.002 * samplerate);           // 2 ms fade in
+dec = 1 / (0.006 * samplerate);           // 6 ms fade out
+edge = 0.003 * samplerate * spd;          // fade over the last 3 ms of a slice, so its end never clicks
+back = rev > 0.5;
+loop = mode > 1.5;
+
+// a note: start the other voice on the slice and let the current one fade out; a release: fade out in gate and loop mode
+sl = 0;
+st = 0;
+en = 0;
+if (go != lastgo) {
+	lastgo = go;
+	if (vel > 0 && frames > 1) {
+		sl = wrap(floor(key - base), 0, ns);
+		st = clamp(peek(cuts, sl, 0), 0, n - 1);
+		en = clamp(peek(cuts, sl + 1, 0), st + 1, n);
+		if (cur < 0.5) {
+			Arel = 1;
+			Bon = 1; Brel = 0; Benv = 0; Bs = st; Be = en; Bpos = back ? en - 1 : st; Bkey = key; Bamp = vel / 127; Bsl = sl + 1;
+			cur = 1;
+		}
+		else {
+			Brel = 1;
+			Aon = 1; Arel = 0; Aenv = 0; As = st; Ae = en; Apos = back ? en - 1 : st; Akey = key; Aamp = vel / 127; Asl = sl + 1;
+			cur = 0;
+		}
+	}
+	else if (vel <= 0 && mode > 0.5) {
+		if (cur < 0.5 && Akey == key) { Arel = 1; }
+		if (cur > 0.5 && Bkey == key) { Brel = 1; }
+	}
+}
+
+l = in1 * 0;        // in1 is unused: it only gives the gen~ an inlet for its messages
+r = 0;
+togo = 0;          // working values of the voices, declared out here so both voices share them
+fromstart = 0;
+ef = 0;
+g = 0;
+
+if (Aon > 0.5) {
+	// voice A: fade, read, move on, and stop or loop at the slice's end
+	Aenv = Arel > 0.5 ? Aenv - dec : min(1, Aenv + att);
+	togo = back ? Apos - As : Ae - Apos;
+	fromstart = back ? Ae - Apos : Apos - As;
+	ef = clamp(togo / edge, 0, 1);
+	if (loop) { ef = ef * clamp(fromstart / edge, 0, 1); }
+	g = max(0, Aenv) * ef * Aamp;
+	l = l + rd(Apos, 0, n) * g;
+	r = r + rd(Apos, 1, n) * g;
+	Apos = back ? Apos - spd : Apos + spd;
+	if ((back && Apos < As) || (back == 0 && Apos >= Ae)) {
+		if (loop && Arel < 0.5) { Apos = back ? Ae - 1 : As; }
+		else { Aon = 0; }
+	}
+	if (Aenv <= 0 && Arel > 0.5) { Aon = 0; }
+}
+
+if (Bon > 0.5) {
+	// voice B: fade, read, move on, and stop or loop at the slice's end
+	Benv = Brel > 0.5 ? Benv - dec : min(1, Benv + att);
+	togo = back ? Bpos - Bs : Be - Bpos;
+	fromstart = back ? Be - Bpos : Bpos - Bs;
+	ef = clamp(togo / edge, 0, 1);
+	if (loop) { ef = ef * clamp(fromstart / edge, 0, 1); }
+	g = max(0, Benv) * ef * Bamp;
+	l = l + rd(Bpos, 0, n) * g;
+	r = r + rd(Bpos, 1, n) * g;
+	Bpos = back ? Bpos - spd : Bpos + spd;
+	if ((back && Bpos < Bs) || (back == 0 && Bpos >= Be)) {
+		if (loop && Brel < 0.5) { Bpos = back ? Be - 1 : Bs; }
+		else { Bon = 0; }
+	}
+	if (Benv <= 0 && Brel > 0.5) { Bon = 0; }
+}
+
+// level in dB, then a soft limit: untouched below 0.8, rounded off towards 1 above it
+gl = pow(10, clamp(level, -60, 12) / 20);
+l = l * gl;
+r = r * gl;
+al = abs(l);
+ar = abs(r);
+l = al < 0.8 ? l : (0.8 + 0.2 * tanh((al - 0.8) * 5)) * (l < 0 ? -1 : 1);
+r = ar < 0.8 ? r : (0.8 + 0.2 * tanh((ar - 0.8) * 5)) * (r < 0 ? -1 : 1);
+out1 = l;
+out2 = r;
+out3 = cur < 0.5 ? (Aon > 0.5 && Arel < 0.5 ? Asl : 0) : (Bon > 0.5 && Brel < 0.5 ? Bsl : 0);

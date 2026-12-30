@@ -1,0 +1,275 @@
+// SONIFY GLITCH: all eight effects in one place.
+// In:  in1, in2 = the music (left, right); in3 = where we are in the current 16th note, from Live (phasor~ 16n @lock 1).
+// Out: out1, out2 = the music. While nothing is engaged it passes untouched; only Delay's echoes ring on after a throw.
+// Effects (fx): 0 stutter, 1 roll, 2 skip, 3 tape stop, 4 crush, 5 wobble, 6 dub delay, 7 freeze.
+// Settings arrive as messages: fx, on (the GLITCH button), amount, wetdry and chance in %, ratei (menu index),
+// tempo (from Live), syncon (start on the next 16th), autofire (fire short glitches by chance on 16ths).
+// (These names avoid gen~'s own words: mix and rate are gen~ operators.)
+Param fx(0);
+Param on(0);
+Param amount(50);
+Param ratei(1);
+Param wetdry(100);
+Param tempo(120);
+Param syncon(1);
+Param autofire(0);
+Param chance(25);
+
+Data rec(524288, 2);   // the last ~11 s of music, always recording: the effects play back from here
+Data dl(262144, 2);    // the dub delay's line
+History wp(0);         // where the next sample is written
+History act(0);        // 1 while an effect is engaged
+History xf(0);         // 0..1, a 5 ms fade in and out of the effect, so engaging never clicks
+History t(0);          // samples since the effect was engaged
+History start(0);      // where in the recording the effect was engaged
+History lastph(0);
+History still(0);      // how long the 16th phase hasn't moved (Live is stopped)
+History autoleft(0);   // samples left of a glitch that Auto fired
+History lastfx(-1);
+History seg(0);        // roll: place in the current repeat
+History seglen(0);     // roll: length of the current repeat
+History reps(0);       // roll: repeats so far
+History cstart(0);     // skip: start of the current chunk
+History clen(0);       // skip: its length
+History cpos(0);       // skip: place in it
+History cleft(0);      // skip: repeats left of this chunk
+History rpos(0);       // tape stop: read position
+History hc(0);         // crush: samples left to hold
+History h1(0);
+History h2(0);
+History lfo(0);        // wobble: the slow wave
+History drift(0);      // wobble: the random wander
+History di(0);         // delay: write position
+History lp1(0);        // delay: the dark filter in the feedback
+History lp2(0);
+History g1(0);         // freeze: start of grain A
+History g2(0);         // freeze: start of grain B
+
+// soft limiter for the effect path: untouched below 0.8, then rounds off towards 1 instead of clipping hard
+sclip(x) {
+	a = abs(x);
+	y = a < 0.8 ? a : 0.8 + 0.2 * tanh((a - 0.8) * 5);
+	return x < 0 ? -y : y;
+}
+
+// adds echoes on top of the music: the limiter only tames what the echoes add, never the music itself
+addlim(x, e) {
+	o = x + e;
+	r = o;
+	if (abs(o) > 0.8 && abs(o) > abs(x)) {
+		r = sclip(o);
+		if (abs(r) < abs(x)) {
+			r = x;
+		}
+	}
+	return r;
+}
+
+// read the recording between two samples (straight-line between them)
+rd(d, p, c, n) {
+	i = floor(p);
+	f = p - i;
+	a = peek(d, wrap(i, 0, n), c);
+	b = peek(d, wrap(i + 1, 0, n), c);
+	return a + (b - a) * f;
+}
+
+N = 524288;
+M = 262144;
+amt = clamp(amount * 0.01, 0, 1);
+wet1 = in1;
+wet2 = in2;
+echo1 = 0;
+echo2 = 0;
+g = 1;
+fade = 64;                                    // samples of fade at every cut (about 1.5 ms)
+spb = 60 / max(20, tempo) * samplerate;       // samples per beat
+
+// the Rate menu: 1/32, 1/16, 1/8, 1/8 dotted, 1/4, 1/2, 1 bar (in beats)
+beats = 0.25;
+if (ratei < 0.5) { beats = 0.125; }
+else if (ratei < 1.5) { beats = 0.25; }
+else if (ratei < 2.5) { beats = 0.5; }
+else if (ratei < 3.5) { beats = 0.75; }
+else if (ratei < 4.5) { beats = 1; }
+else if (ratei < 5.5) { beats = 2; }
+else { beats = 4; }
+L = max(64, floor(beats * spb));              // the effect's length in samples
+
+poke(rec, in1, wp, 0);
+poke(rec, in2, wp, 1);
+
+// Live's clock: a new 16th starts when the phase jumps back; Live is stopped when it doesn't move
+dph = in3 - lastph;
+lastph = in3;
+newstep = dph < -0.5;
+still = dph == 0 ? still + 1 : 0;
+running = still < samplerate * 0.05;
+s16 = spb * 0.25;
+
+// Auto: on each 16th, by chance, a glitch of 1 to 4 sixteenths
+if (newstep && autofire > 0.5 && autoleft <= 0) {
+	if (noise() * 0.5 + 0.5 < chance * 0.01) {
+		autoleft = floor(1 + (noise() * 0.5 + 0.5) * 3.999) * s16;
+	}
+}
+want = on > 0.5 || autoleft > 0;
+autoleft = max(0, autoleft - 1);
+
+// a new effect starts fresh
+if (fx != lastfx) {
+	act = 0;
+	lastfx = fx;
+}
+
+// engage on the next 16th (or at once when Sync is off or Live is stopped); let go at once
+if (want && act < 0.5) {
+	if (syncon < 0.5 || running < 0.5 || newstep) {
+		act = 1;
+		t = 0;
+		start = wp;
+		seg = 0;
+		seglen = L;
+		reps = 0;
+		cstart = wp;
+		clen = floor(samplerate * 0.05);
+		cpos = 0;
+		cleft = 0;
+		rpos = wp;
+		hc = 0;
+		g1 = wp - L;
+		g2 = wp - L;
+	}
+}
+if (want == 0 && act > 0.5) {
+	act = 0;
+}
+xstep = 1 / (0.005 * samplerate);
+xf = act > 0.5 ? min(1, xf + xstep) : max(0, xf - xstep);
+
+if (xf > 0) {
+	if (fx < 0.5) {
+		// STUTTER: repeat one Rate-long piece from the moment it was engaged; amount shortens each repeat into a chop
+		ph = t - floor(t / L) * L;
+		duty = 1 - amt * 0.75;
+		g = clamp(min(ph / fade, (duty * L - ph) / fade), 0, 1);
+		wet1 = rd(rec, start + ph, 0, N) * g;
+		wet2 = rd(rec, start + ph, 1, N) * g;
+	}
+	else if (fx < 1.5) {
+		// ROLL: like a DJ's beat repeat, the repeats halve every second time, getting louder; amount = how short they get
+		minl = max(64, L / pow(2, 1 + floor(amt * 4 + 0.5)));
+		g = clamp(min(seg / fade, (seglen - seg) / fade), 0, 1) * (0.6 + 0.4 * min(1, t / (L * 4)));
+		wet1 = rd(rec, start + seg, 0, N) * g;
+		wet2 = rd(rec, start + seg, 1, N) * g;
+		seg = seg + 1;
+		if (seg >= seglen) {
+			seg = 0;
+			reps = reps + 1;
+			if (reps - floor(reps * 0.5) * 2 < 0.5) {
+				seglen = max(minl, floor(seglen * 0.5));
+			}
+		}
+	}
+	else if (fx < 2.5) {
+		// SKIP: a skipping CD: short chunks (20-120 ms), some played again; amount = how often and how long it sticks
+		g = clamp(min(cpos / fade, (clen - cpos) / fade), 0, 1);
+		wet1 = rd(rec, cstart + cpos, 0, N) * g;
+		wet2 = rd(rec, cstart + cpos, 1, N) * g;
+		cpos = cpos + 1;
+		if (cpos >= clen) {
+			cpos = 0;
+			if (cleft > 0) {
+				cleft = cleft - 1;
+			}
+			else {
+				cstart = cstart + clen;
+				clen = floor(samplerate * (0.02 + (noise() * 0.5 + 0.5) * 0.1));
+				cleft = (noise() * 0.5 + 0.5) < 0.3 + amt * 0.6 ? floor(1 + (noise() * 0.5 + 0.5) * (1 + amt * 4)) : 0;
+			}
+		}
+		if (wrap(wp - cstart, 0, N) > N * 0.5) {
+			cstart = wp - clen;   // never fall too far behind
+		}
+	}
+	else if (fx < 3.5) {
+		// TAPE STOP: slows down to a halt, pitch dropping, and fades away; amount = how long it takes (half to four Rates)
+		T = L * (0.5 + amt * 3.5);
+		spd = pow(max(0, 1 - t / T), 1.6);
+		wet1 = rd(rec, rpos, 0, N) * sqrt(spd);
+		wet2 = rd(rec, rpos, 1, N) * sqrt(spd);
+		rpos = rpos + spd;
+	}
+	else if (fx < 4.5) {
+		// CRUSH: fewer bits and a lower sample rate; amount from light grit to blocky
+		q = pow(2, 15 - amt * 13);
+		holdn = floor(1 + amt * amt * 40);
+		if (hc <= 0) {
+			h1 = floor(in1 * q + 0.5) / q;
+			h2 = floor(in2 * q + 0.5) / q;
+			hc = holdn;
+		}
+		hc = hc - 1;
+		wet1 = h1;
+		wet2 = h2;
+	}
+	else if (fx < 5.5) {
+		// WOBBLE: warped tape: the read point sways and wanders, bending the pitch; amount = depth and speed
+		lfo = wrap(lfo + twopi * (0.6 + amt * 5) / samplerate, 0, twopi);
+		drift = clamp(drift + noise() * 0.00002 * (1 + amt * 8), -1, 1) * 0.9999;
+		dly = samplerate * (0.03 + amt * 0.02 * (0.5 + 0.5 * sin(lfo)) + amt * 0.01 * drift);
+		wet1 = rd(rec, wp - dly, 0, N);
+		wet2 = rd(rec, wp - dly, 1, N);
+	}
+	else if (fx > 6.5) {
+		// FREEZE: holds the last Rate of music as an endless grain loop (two crossfading grains);
+		// amount lets each new grain start somewhere older, so the freeze shimmers instead of looping
+		pa = t - floor(t / L) * L;
+		pb = t + L * 0.5 - floor((t + L * 0.5) / L) * L;
+		if (pa < 1) {
+			g1 = start - L - (noise() * 0.5 + 0.5) * amt * L * 2;
+		}
+		if (pb < 1) {
+			g2 = start - L - (noise() * 0.5 + 0.5) * amt * L * 2;
+		}
+		wa = sin(pi * pa / L);
+		wa = wa * wa;
+		wb = sin(pi * pb / L);
+		wb = wb * wb;
+		wet1 = rd(rec, g1 + pa, 0, N) * wa + rd(rec, g2 + pb, 0, N) * wb;
+		wet2 = rd(rec, g1 + pa, 1, N) * wa + rd(rec, g2 + pb, 1, N) * wb;
+	}
+}
+
+if (fx > 5.5 && fx < 6.5) {
+	// DUB DELAY: while engaged the music is thrown into echoes at the Rate; they keep ringing after you let go.
+	// The feedback is darkened and softly saturated, so it can build up but never runs away. amount = feedback.
+	D = min(M - 2, L);
+	fb = 0.3 + amt * 0.65;
+	e1 = rd(dl, di - D, 0, M);
+	e2 = rd(dl, di - D, 1, M);
+	lp1 = lp1 + 0.35 * (e1 - lp1);
+	lp2 = lp2 + 0.35 * (e2 - lp2);
+	poke(dl, tanh((in1 * xf + lp1 * fb) * 1.4) / 1.4, di, 0);
+	poke(dl, tanh((in2 * xf + lp2 * fb) * 1.4) / 1.4, di, 1);
+	di = wrap(di + 1, 0, M);
+	echo1 = e1 * 0.8;
+	echo2 = e2 * 0.8;
+}
+
+m = clamp(wetdry * 0.01, 0, 1);
+o1 = in1;
+o2 = in2;
+if (fx > 5.5 && fx < 6.5) {
+	o1 = addlim(in1, echo1 * m);
+	o2 = addlim(in2, echo2 * m);
+}
+else if (xf > 0) {
+	o1 = sclip(in1 + (wet1 - in1) * xf * m);
+	o2 = sclip(in2 + (wet2 - in2) * xf * m);
+}
+out1 = o1;
+out2 = o2;
+
+t = t + 1;
+wp = wrap(wp + 1, 0, N);
