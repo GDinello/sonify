@@ -66,6 +66,11 @@ h1{font-family:var(--f-display);font-weight:800;font-size:34px;line-height:1;mar
   90%{clip-path:inset(35% 0 35% 0);transform:translate(4px,0)}
   92%{clip-path:inset(80% 0 0 0);transform:translate(-5px,0)}
   95%{opacity:0}}
+.recgrp{display:inline-flex;gap:6px;align-items:center}
+.btn.rec::before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--bad);margin-right:7px;vertical-align:1px}
+.btn.rec.on{background:var(--bad);border-color:var(--bad);color:#fff;font-variant-numeric:tabular-nums}
+.btn.rec.on::before{background:#fff;border-radius:2px}
+#recSrc{border:1px solid var(--line);background:var(--panel);border-radius:6px;padding:6px 8px}
 #fmt{border:1px solid var(--line);background:var(--bg);border-radius:6px;padding:6px 8px}
 .exp-h{margin:0 6px 0 0}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -168,6 +173,13 @@ details.panel>summary:hover h2{color:var(--acc)}
     <button class="btn primary" id="openBtn">Open any file…</button>
     <button class="btn" id="sampleBtn">Sample</button>
     <button class="btn" id="toDbBtn" hidden title="Write the sound back into the file's bytes and open it as a picture in Databender">Send to Databender</button>
+    <span class="recgrp" id="recGrp" hidden>
+      <button class="btn rec" id="recBtn" title="Record sound into Sonify as a WAV file">Record</button>
+      <select id="recSrc" aria-label="What to record" title="What to record" hidden>
+        <option value="mic" selected>microphone</option>
+        <option value="tab">tab or system audio</option>
+      </select>
+    </span>
   </div>
 </header>
 
@@ -893,6 +905,82 @@ const HANDOFF = {
   async put(key, val) { const db = await this.open(); await new Promise((ok, no) => { const tx = db.transaction('h', 'readwrite'); tx.objectStore('h').put(val, key); tx.oncomplete = ok; tx.onerror = () => no(tx.error); }); db.close(); },
   async take(key) { const db = await this.open(); const v = await new Promise((ok, no) => { const tx = db.transaction('h', 'readwrite'), st = tx.objectStore('h'), g = st.get(key); g.onsuccess = () => st.delete(key); tx.oncomplete = () => ok(g.result); tx.onerror = () => no(tx.error); }); db.close(); return v; },
 };
+/* ---------- recording: microphone (phone or computer), or a tab's / the system's audio on desktop Chrome and Edge.
+   Raw samples are captured straight from the audio graph (no compression), voice processing is turned off,
+   and the take is loaded as a 16-bit WAV file, so it plays back as recorded and can then be read differently. ---------- */
+const CAN_REC = !window.claude && window.isSecureContext && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+if (CAN_REC) {
+  $('recGrp').hidden = false;
+  if (navigator.mediaDevices.getDisplayMedia && !matchMedia('(pointer: coarse)').matches) $('recSrc').hidden = false;
+}
+const REC = { on: false, stream: null, ctx: null, nodes: [], bufs: [[], []], len: 0, rate: 48000, t0: 0, timer: 0 };
+const REC_MAX_S = 300;
+function pcmWav(chans, rate) {
+  const nch = chans.length, len = chans[0].length, bytes = len * nch * 2, out = new Uint8Array(44 + bytes), dv = new DataView(out.buffer);
+  const w4 = (o, t) => { for (let i = 0; i < 4; i++) out[o + i] = t.charCodeAt(i); };
+  w4(0, 'RIFF'); dv.setUint32(4, 36 + bytes, true); w4(8, 'WAVE'); w4(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true);
+  dv.setUint16(22, nch, true); dv.setUint32(24, rate, true); dv.setUint32(28, rate * nch * 2, true); dv.setUint16(32, nch * 2, true); dv.setUint16(34, 16, true);
+  w4(36, 'data'); dv.setUint32(40, bytes, true);
+  let p = 44; for (let i = 0; i < len; i++) for (let c = 0; c < nch; c++) { dv.setInt16(p, Math.max(-32768, Math.min(32767, Math.round(chans[c][i] * 32767))), true); p += 2; }
+  return out;
+}
+async function startRec() {
+  stop(false);
+  const src = $('recSrc').hidden ? 'mic' : $('recSrc').value, raw = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+  try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch (e) {}
+  let stream;
+  try {
+    if (src === 'tab') {
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: raw });
+      stream.getVideoTracks().forEach(t => t.stop());
+      if (!stream.getAudioTracks().length) throw { name: 'NoAudio' };
+    } else stream = await navigator.mediaDevices.getUserMedia({ audio: Object.assign({ channelCount: { ideal: 2 } }, raw) });
+  } catch (e) {
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (err) {}
+    toast(e.name === 'NotAllowedError' ? (src === 'tab' ? 'Sharing was cancelled or blocked.' : 'Sonify isn’t allowed to use the microphone. Allow it in the browser’s site settings, then try again.')
+      : e.name === 'NoAudio' ? 'No sound came with that share. In the share dialog, pick a tab and tick “Share tab audio” (or share the whole screen with system audio).'
+      : e.name === 'NotFoundError' ? 'No microphone was found.' : 'Recording couldn’t start: ' + (e.message || e.name));
+    return;
+  }
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  if (ctx.state === 'suspended') await ctx.resume();
+  const node = ctx.createMediaStreamSource(stream), proc = ctx.createScriptProcessor(4096, 2, 2), mute = ctx.createGain();
+  mute.gain.value = 0; // the processor must be connected to run, but nothing should be heard
+  Object.assign(REC, { on: true, stream, ctx, nodes: [node, proc, mute], bufs: [[], []], len: 0, rate: ctx.sampleRate, t0: performance.now() });
+  proc.onaudioprocess = e => {
+    if (!REC.on) return;
+    for (let c = 0; c < 2; c++) REC.bufs[c].push(new Float32Array(e.inputBuffer.getChannelData(Math.min(c, e.inputBuffer.numberOfChannels - 1))));
+    REC.len += e.inputBuffer.length;
+    if (REC.len >= REC.rate * REC_MAX_S) stopRec();
+  };
+  node.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
+  stream.getAudioTracks().forEach(t => t.addEventListener('ended', () => { if (REC.on) stopRec(); }));
+  const btn = $('recBtn'); btn.classList.add('on'); $('recSrc').disabled = true;
+  const tick = () => { btn.textContent = 'Stop ' + fmtTime(REC.len / REC.rate); };
+  tick(); REC.timer = setInterval(tick, 200);
+  setStatus('busy', 'Recording');
+}
+function stopRec() {
+  if (!REC.on) return;
+  REC.on = false; clearInterval(REC.timer);
+  try { REC.nodes.forEach(n => n.disconnect()); } catch (e) {}
+  REC.stream.getTracks().forEach(t => t.stop());
+  try { REC.ctx.close(); } catch (e) {}
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+  const btn = $('recBtn'); btn.classList.remove('on'); btn.textContent = 'Record'; $('recSrc').disabled = false;
+  const n = REC.len; if (n < REC.rate * 0.1) { setStatus('ok', 'Ready'); toast('That take was too short to keep.'); return; }
+  const join = parts => { const a = new Float32Array(n); let o = 0; for (const p of parts) { a.set(p.subarray(0, Math.min(p.length, n - o)), o); o += p.length; if (o >= n) break; } return a; };
+  const L = join(REC.bufs[0]), R = join(REC.bufs[1]);
+  let same = true; for (let i = 0; i < n; i += 7) if (Math.abs(L[i] - R[i]) > 1e-4) { same = false; break; } // a mono mic arrives as two identical channels
+  const chans = same ? [L] : [L, R];
+  REC.bufs = [[], []];
+  const d = new Date(), stamp = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + ' ' + String(d.getHours()).padStart(2, '0') + '.' + String(d.getMinutes()).padStart(2, '0');
+  $('enc').value = 's16'; $('endian').value = 'le'; $('chans').value = String(chans.length); $('offset').value = 44; $('amount').value = 100; $('rate').value = REC.rate;
+  load(pcmWav(chans, REC.rate), 'recording ' + stamp + '.wav');
+  toast('Recorded ' + fmtTime(n / REC.rate) + (chans.length > 1 ? ' in stereo' : '') + '. It’s a WAV file now: read it as 8-bit, float or µ-law to bend it.');
+}
+$('recBtn').onclick = () => { REC.on ? stopRec() : startRec(); };
+
 const CAN_HANDOFF = !window.claude && /^https?:$/.test(location.protocol) && 'indexedDB' in window;
 if (CAN_HANDOFF) $('toDbBtn').hidden = false;
 $('toDbBtn').onclick = async () => {
