@@ -1230,8 +1230,8 @@ if (CAN_REC) {
   $('recGrp').hidden = false;
   if (navigator.mediaDevices.getDisplayMedia && !matchMedia('(pointer: coarse)').matches) $('recSrc').hidden = false;
 }
-const REC = { on: false, stream: null, ctx: null, nodes: [], bufs: [[], []], len: 0, rate: 48000, t0: 0, timer: 0, live: null };
-const REC_MAX_S = 300;
+const REC = { on: false, stream: null, ctx: null, nodes: [], bufs: [[], []], len: 0, heard: 0, rate: 48000, t0: 0, timer: 0, live: null };
+const REC_MAX_S = 300, REC_WARM_S = 0.8; // a phone's microphone drops small blocks while it starts (seen up to 0.36 s in), so the first moment isn't kept
 function pcmWav(chans, rate) {
   const nch = chans.length, len = chans[0].length, bytes = len * nch * 2, out = new Uint8Array(44 + bytes), dv = new DataView(out.buffer);
   const w4 = (o, t) => { for (let i = 0; i < 4; i++) out[o + i] = t.charCodeAt(i); };
@@ -1261,10 +1261,11 @@ async function startRec(ctx) { // ctx was created during the tap itself: iPhones
   }
   if (ctx.state !== 'running') { try { await Promise.race([ctx.resume(), new Promise(r => setTimeout(r, 1000))]); } catch (e) {} } // never wait forever on a paused context
   const node = ctx.createMediaStreamSource(stream), proc = ctx.createScriptProcessor(4096, 2, 2);
-  Object.assign(REC, { on: true, stream, ctx, nodes: [node, proc], bufs: [[], []], len: 0, rate: ctx.sampleRate, t0: performance.now(), live: new Float32Array(ctx.sampleRate * 10) });
-  S.ops = []; S.sel = null; S.view = [0, 1]; S.recording = true; $('fname').textContent = 'recording…'; $('fsize').textContent = ''; $('ftype').textContent = 'live input';
+  Object.assign(REC, { on: true, stream, ctx, nodes: [node, proc], bufs: [[], []], len: 0, heard: 0, rate: ctx.sampleRate, t0: performance.now(), live: new Float32Array(ctx.sampleRate * 10) });
+  S.ops = []; S.sel = null; S.view = [0, 1]; S.recording = true; $('fname').textContent = 'recording…'; $('fsize').textContent = ''; $('ftype').textContent = 'live input'; $('sDur').textContent = '—';
   proc.onaudioprocess = e => {
     if (!REC.on) return;
+    REC.heard += e.inputBuffer.length; if (REC.heard <= REC.rate * REC_WARM_S) return;
     for (let c = 0; c < 2; c++) REC.bufs[c].push(new Float32Array(e.inputBuffer.getChannelData(Math.min(c, e.inputBuffer.numberOfChannels - 1))));
     const d0 = e.inputBuffer.getChannelData(0), need = REC.len + d0.length; // one growing buffer for the live view
     if (need > REC.live.length) { const g = new Float32Array(Math.max(need, REC.live.length * 2)); g.set(REC.live.subarray(0, REC.len)); REC.live = g; }
@@ -1274,14 +1275,14 @@ async function startRec(ctx) { // ctx was created during the tap itself: iPhones
   };
   node.connect(proc); proc.connect(ctx.destination); // the processor only runs when connected to the output; it writes nothing, so nothing is heard
   setTimeout(() => { // a watchdog: say so if no sound has arrived, instead of failing silently
-    if (!REC.on || REC.len > 0) return;
+    if (!REC.on || REC.heard > 0) return;
     try { REC.ctx.resume(); } catch (e) {}
-    setTimeout(() => { if (REC.on && REC.len === 0) toast('No sound is arriving from the microphone. Tap Stop, then Record again. If it keeps happening, reload the page.'); }, 1200);
+    setTimeout(() => { if (REC.on && REC.heard === 0) toast('No sound is arriving from the microphone. Tap Stop, then Record again. If it keeps happening, reload the page.'); }, 1200);
   }, 1500);
   stream.getAudioTracks().forEach(t => t.addEventListener('ended', () => { if (REC.on) stopRec(); }));
   const btn = $('recBtn'); btn.classList.add('on'); $('recSrc').disabled = true;
   const tick = () => {
-    btn.textContent = 'Stop ' + fmtTime(REC.len / REC.rate);
+    btn.textContent = REC.len ? 'Stop ' + fmtTime(REC.len / REC.rate) : 'Get ready…';
     if (REC.len > 0) { S.chans = [REC.live.subarray(0, REC.len)]; S.rate = REC.rate; draw(); updateTime(); $('sDur').textContent = fmtTime(REC.len / REC.rate); } // the waveform and spectrogram fill in as it records
   };
   tick(); REC.timer = setInterval(tick, 200);
@@ -1299,7 +1300,8 @@ function stopRec() {
   const join = parts => { const a = new Float32Array(n); let o = 0; for (const p of parts) { a.set(p.subarray(0, Math.min(p.length, n - o)), o); o += p.length; if (o >= n) break; } return a; };
   const L = join(REC.bufs[0]), R = join(REC.bufs[1]);
   let same = true; for (let i = 0; i < n; i += 7) if (Math.abs(L[i] - R[i]) > 1e-4) { same = false; break; } // a mono mic arrives as two identical channels
-  const chans = same ? [L] : [L, R];
+  let pl = 0, pr = 0; for (let i = 0; i < n; i++) { pl = Math.max(pl, Math.abs(L[i])); pr = Math.max(pr, Math.abs(R[i])); }
+  const chans = same || pr < pl * 0.001 ? [L] : pl < pr * 0.001 ? [R] : [L, R]; // an iPhone can deliver "stereo" with one side empty: keep the side with sound, as mono
   REC.bufs = [[], []];
   const d = new Date(), stamp = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + ' ' + String(d.getHours()).padStart(2, '0') + '.' + String(d.getMinutes()).padStart(2, '0');
   $('enc').value = 's16'; $('endian').value = 'le'; $('chans').value = String(chans.length); $('offset').value = 44; $('amount').value = 100; $('rate').value = REC.rate;
