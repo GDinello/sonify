@@ -330,6 +330,14 @@ details.panel>summary:hover h2{color:var(--acc)}
         <label for="rzGl" title="How often a single hit gets reversed, ratcheted, crushed, pitched or stuttered">glitch <input type="range" id="rzGl" min="0" max="5" value="1"></label>
         <button class="btn" id="rzBtn" title="Turn the selection (a drone, a note, a voice) into a beat at this tempo">Rhythmize</button>
       </div>
+      <div class="erow" role="group" aria-label="Sound effects">
+        <span class="lbl">Sound</span>
+        <button class="btn" data-tail="delay" title="Echoes at a dotted eighth of the Rhythm tempo; feedback rises with amount. The echoes ring on past the selection">Dub delay</button>
+        <button class="btn" data-tail="reverb" title="A dense reverb; the higher the amount, the longer it hangs, up to an endless freeze">Freeze reverb</button>
+        <button class="btn" data-fx="sfreeze" title="Hold the sound at the start of the selection as a drone">Spectral freeze</button>
+        <button class="btn" data-fx="robot" title="Flatten it into a robotic buzz (lower buzz at low amounts)">Robotize</button>
+        <button class="btn" data-fx="decay" title="Crossfade from clean sound into byte-swapped digital noise across the selection">Decay into data</button>
+      </div>
       <div class="erow" role="group" aria-label="Glitch effects">
         <span class="lbl">Glitch</span>
         <button class="btn" data-fx="stutter" title="Catch a few short moments inside the selection and repeat them">Stutter</button>
@@ -357,7 +365,7 @@ details.panel>summary:hover h2{color:var(--acc)}
         <button class="btn" id="eClear">Clear all edits</button>
         <span class="unit" id="editCount"></span>
       </div>
-      <p class="hint">Rhythmize cuts the selection into a 16-step beat at the tempo you set: hits sets how short and dense the pattern is, chop how often hits re-trigger earlier slices or jump elsewhere, glitch how often single hits get reversed, ratcheted, crushed, pitched or stuttered. Presets chain several effects in one press and follow the Glitch amount; one Undo takes the whole preset back. Glitch effects keep the selection's length, so the timing around it stays put; amount goes from subtle (1) to wrecked (5), and each press is a new random take. Extend cuts the selection (or the whole sound) into pieces, on its beat when it has one, and strings them into a new sequence placed right after it; each press makes a different take. Erase and Boost paint straight onto the spectrogram: each stroke is one edit, and Undo takes it back. Each tool here works on the selection, or on the whole sound when nothing is selected. Delete removes the selection; Crop keeps only the selection. After a stretch the new, longer part stays selected, so you can stack them. Edits survive changes to the import settings: they're replayed on the new reading of the file.</p>
+      <p class="hint">Sound effects use the Glitch amount too: delay and reverb tails ring on past the selection, mixed over what follows. Rhythmize cuts the selection into a 16-step beat at the tempo you set: hits sets how short and dense the pattern is, chop how often hits re-trigger earlier slices or jump elsewhere, glitch how often single hits get reversed, ratcheted, crushed, pitched or stuttered. Presets chain several effects in one press and follow the Glitch amount; one Undo takes the whole preset back. Glitch effects keep the selection's length, so the timing around it stays put; amount goes from subtle (1) to wrecked (5), and each press is a new random take. Extend cuts the selection (or the whole sound) into pieces, on its beat when it has one, and strings them into a new sequence placed right after it; each press makes a different take. Erase and Boost paint straight onto the spectrogram: each stroke is one edit, and Undo takes it back. Each tool here works on the selection, or on the whole sound when nothing is selected. Delete removes the selection; Crop keeps only the selection. After a stretch the new, longer part stays selected, so you can stack them. Edits survive changes to the import settings: they're replayed on the new reading of the file.</p>
       </div>
     </details>
     <details class="panel fold" id="pExp" open>
@@ -1551,6 +1559,42 @@ function glitchFx(seg, op) {
       }
       break;
     }
+    case 'sfreeze': { // hold the spectrum at the start of the selection and play it back with fresh random phases
+      const N = 2048, hop = 512, half = N / 2, win = new Float32Array(N); for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
+      const mag = new Float32Array(half + 1), re = new Float32Array(N), im = new Float32Array(N), frames = Math.max(1, Math.min(6, Math.floor((len - N) / hop)));
+      for (let f = 0; f < frames; f++) { for (let i = 0; i < N; i++) { re[i] = (seg[f * hop + i] || 0) * win[i]; im[i] = 0; } fft(re, im, N, false); for (let q = 0; q <= half; q++) mag[q] += Math.hypot(re[q], im[q]) / frames; }
+      const frozen = new Float32Array(len + N);
+      for (let st = -N; st < len; st += hop) {
+        for (let q = 0; q <= half; q++) { const ph = R() * 2 * Math.PI; re[q] = mag[q] * Math.cos(ph); im[q] = mag[q] * Math.sin(ph); if (q > 0 && q < half) { re[N - q] = re[q]; im[N - q] = -im[q]; } }
+        im[0] = 0; im[half] = 0; fft(re, im, N, true);
+        for (let i = 0; i < N; i++) { const j = st + i; if (j >= 0 && j < len) frozen[j] += re[i] * win[i] / 1.5; }
+      }
+      const r0 = Math.sqrt(seg.reduce((t, v) => t + v * v, 0) / len) || peak * 0.2, r1 = Math.sqrt(frozen.reduce((t, v) => t + v * v, 0) / len) || 1, mix = [0.4, 0.6, 0.8, 0.9, 1][k - 1];
+      for (let i = 0; i < len; i++) { const t = Math.min(1, i / (SR * 0.15)); out[i] = seg[i] * (1 - mix * t) + frozen[i] * (r0 / r1) * mix * t; }
+      break;
+    }
+    case 'robot': { // every hop, keep only the spectrum's magnitudes (zero phase): the sound buzzes at the hop rate
+      const N = 1024, half = N / 2, hop = Math.round(SR / [70, 100, 140, 200, 280][k - 1]), win = new Float32Array(N); for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
+      const re = new Float32Array(N), im = new Float32Array(N), acc = new Float32Array(len + N);
+      for (let st = 0; st < len; st += hop) {
+        for (let i = 0; i < N; i++) { re[i] = (seg[st + i] || 0) * win[i]; im[i] = 0; }
+        fft(re, im, N, false); for (let q = 0; q < N; q++) { re[q] = Math.hypot(re[q], im[q]); im[q] = 0; } fft(re, im, N, true);
+        for (let i = 0; i < N; i++) { const j = st + i; if (j < len) acc[j] += re[(i + half) % N] * win[i]; }
+      }
+      const r0 = Math.sqrt(seg.reduce((t, v) => t + v * v, 0) / len), r1 = Math.sqrt(acc.reduce((t, v) => t + v * v, 0) / len) || 1;
+      for (let i = 0; i < len; i++) out[i] = acc[i] * r0 / r1;
+      break;
+    }
+    case 'decay': { // from clean to byte-swapped noise (kept at the sound's own loudness), with the bits wearing away
+      const endMix = [0.4, 0.6, 0.8, 1, 1][k - 1], curve = [2, 1.6, 1.3, 1, 0.7][k - 1]; let env = 0;
+      for (let i = 0; i < len; i++) {
+        const t = (i / len) ** curve * endMix, x = seg[i]; env += (Math.abs(x) - env) * 0.002;
+        const v = Math.max(-32768, Math.min(32767, Math.round(x * 32767))) & 0xFFFF, sw = (((v & 255) << 8) | (v >> 8)) << 16 >> 16;
+        const bits = Math.max(2, Math.round(16 - 13 * t)), q = 2 ** (bits - 1), crushed = Math.round(x / Math.max(1e-6, peak) * q) / q * peak;
+        out[i] = crushed * (1 - t) + (sw / 32768) * env * 2.2 * t;
+      }
+      break;
+    }
     case 'band': case 'muffle': { // cheap speaker (band-pass) or muffled tape (low-pass), loudness kept about the same
       const lpF = op.fx === 'band' ? [3400, 3000, 2600, 2200, 1800][k - 1] : [3500, 2400, 1600, 1000, 600][k - 1];
       const hpF = op.fx === 'band' ? [250, 350, 450, 600, 800][k - 1] : 0;
@@ -1610,7 +1654,45 @@ function presetSteps(name, k, seed) {
   else steps = PRESETS[name](k);
   return steps.map((st, i) => Object.assign({ t: 'fx' }, st, { seed: seed + (i + 1) * 7919 }));
 }
+/* delay and reverb tails: the selection feeds the effect, and the wet signal is mixed over the selection and what follows */
+function tailWet(seg, op) {
+  const SR = S.rate, k = op.k, len = seg.length; let pk = 0; for (const v of seg) pk = Math.max(pk, Math.abs(v));
+  if (op.kind === 'delay') {
+    const d = Math.max(1, Math.round(SR * 60 / Math.max(40, Math.min(300, op.bpm || 120)) * 0.75)), fb = [0.35, 0.5, 0.65, 0.8, 0.93][k - 1];
+    const tail = Math.min(SR * 8, Math.round(d * Math.log(0.01) / Math.log(fb))), n = len + tail, wet = new Float32Array(n), line = new Float32Array(d);
+    let lp = 0, w = 0;
+    for (let i = 0; i < n; i++) { const echo = line[w], x = i < len ? seg[i] : 0; lp += 0.35 * (echo - lp); const y = Math.tanh((x + lp * fb) * 1.4) / 1.4; line[w] = y; w = (w + 1) % d; wet[i] = echo * 0.7; } // saturating feedback: dubby, and it can't run away
+    return { wet, pk };
+  }
+  const sc = SR / 44100, L = [1557, 1617, 1491, 1422, 1277, 1356, 1188, 1116].map(v => Math.round(v * sc)), g = [0.7, 0.8, 0.88, 0.94, 0.985][k - 1];
+  const tail = Math.min(SR * 12, Math.round(SR * [1.5, 2.5, 4, 7, 12][k - 1])), n = len + tail, wet = new Float32Array(n);
+  const lines = L.map(l => new Float32Array(l)), pos = L.map(() => 0), lpz = L.map(() => 0);
+  for (let i = 0; i < n; i++) {
+    const x = i < len ? seg[i] : 0, o = lines.map((ln, j) => ln[pos[j]]);
+    let sum = 0; for (const v of o) sum += v; const mixv = sum * (2 / L.length); // Householder mixing
+    for (let j = 0; j < L.length; j++) { lpz[j] += 0.5 * ((o[j] - mixv) * g - lpz[j]); lines[j][pos[j]] = x * 0.3 + lpz[j]; pos[j] = (pos[j] + 1) % L[j]; }
+    wet[i] = (o[0] - o[1] + o[2] - o[3] + o[4] - o[5] + o[6] - o[7]) * 0.35;
+  }
+  return { wet, pk };
+}
 function applyOp(op) {
+  if (op.t === 'tail') {
+    const len = S.chans[0]?.length || 0; if (!len) return null;
+    const a = Math.round(op.a * len), b = Math.max(a + 1, Math.round(op.b * len));
+    let newLen = len;
+    const outs = S.chans.map(ch => {
+      const { wet, pk } = tailWet(ch.subarray(a, b), op);
+      let wp = 0; for (const v of wet) wp = Math.max(wp, Math.abs(v)); const g = wp > pk && wp > 0 ? pk / wp : 1; // the tail is never louder than the selection's peak
+      const o = new Float32Array(Math.max(len, a + wet.length)); o.set(ch);
+      for (let i = 0; i < wet.length; i++) { const v = o[a + i] + wet[i] * g; o[a + i] = v > 1 ? 1 : v < -1 ? -1 : v; }
+      newLen = Math.max(newLen, o.length); return o;
+    });
+    let last = len; // keep only as much new length as the tail is still audible
+    for (const o of outs) for (let i = o.length - 1; i >= last; i--) if (Math.abs(o[i]) > 1e-3) { last = i + 1; break; }
+    newLen = Math.min(newLen, last + Math.round(S.rate * 0.05));
+    S.chans = outs.map(o => { const p = new Float32Array(newLen); p.set(o.subarray(0, newLen)); return p; });
+    return [a / newLen, b / newLen];
+  }
   if (op.t === 'chain') { let sel = [op.a, op.b]; for (const st of op.steps) { const r = applyOp(Object.assign({}, st, { a: sel[0], b: sel[1] })); if (r) sel = r; } return sel; }
   if (op.t === 'spectral') { applySpectral(op); return S.sel; }
   const len = S.chans[0]?.length || 0; if (!len) return null;
@@ -1672,6 +1754,7 @@ function updateEdit() {
 document.querySelectorAll('[data-f]').forEach(b => b.onclick = () => edit({ t: 'stretch', f: +b.dataset.f, mode: $('smode').value }));
 $('rzBtn').onclick = () => { const bpm = Math.max(40, Math.min(300, Math.round(+$('rzBpm').value) || 120)); $('rzBpm').value = bpm; edit({ t: 'fx', fx: 'rhythmize', k: +$('rzHits').value, chop: +$('rzChop').value, gl: +$('rzGl').value, bpm, seed: 1 + Math.floor(Math.random() * 1e9) }); };
 $('rzBpm').addEventListener('keydown', e => { if (e.key === 'Enter') $('rzBtn').click(); });
+document.querySelectorAll('[data-tail]').forEach(b => b.onclick = () => edit({ t: 'tail', kind: b.dataset.tail, k: +$('fxAmt').value, bpm: Math.round(+$('rzBpm').value) || 120 }));
 document.querySelectorAll('[data-preset]').forEach(b => b.onclick = () => { const seed = 1 + Math.floor(Math.random() * 1e9); edit({ t: 'chain', name: b.dataset.preset, steps: presetSteps(b.dataset.preset, +$('fxAmt').value, seed) }); });
 document.querySelectorAll('[data-fx]').forEach(b => b.onclick = () => edit({ t: 'fx', fx: b.dataset.fx, k: +$('fxAmt').value, seed: 1 + Math.floor(Math.random() * 1e9) }));
 $('eExt').onclick = () => edit({ t: 'extend', amt: +$('xAmt').value, vr: $('xVar').value, seed: 1 + Math.floor(Math.random() * 1e9) });
