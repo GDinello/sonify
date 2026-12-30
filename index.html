@@ -203,7 +203,7 @@ details.panel>summary:hover h2{color:var(--acc)}
 
 <div class="work">
  <div class="side">
-  <details class="panel fold" id="pImp" open>
+  <details class="panel fold" id="pImp">
     <summary><h2>Import raw data</h2></summary>
     <div class="pbody">
     <div class="field"><label for="enc">Encoding</label>
@@ -277,7 +277,8 @@ details.panel>summary:hover h2{color:var(--acc)}
       <div class="transport">
         <button class="btn primary" id="playBtn">Play</button>
         <button class="btn" id="stopBtn">Stop</button>
-        <label><input type="checkbox" id="loop"> loop</label>
+        <label title="Loop the whole sound"><input type="checkbox" id="loop"> loop all</label>
+        <label title="Loop only the selected part"><input type="checkbox" id="loopSel"> loop selection</label>
         <label for="gain" title="Changes the sound itself: the waveform, what you hear and what you export. Double-click to reset to 0 dB.">gain <input type="range" id="gain" min="-36" max="12" step="0.5" value="0"></label>
         <span class="unit" id="gainDb">0.0 dB</span>
         <span class="clip" id="clipTag" hidden>CLIP</span>
@@ -285,7 +286,7 @@ details.panel>summary:hover h2{color:var(--acc)}
       </div>
       <span class="pill busy" id="status">Loading</span>
     </div>
-    <details class="panel fold" id="pPads" open>
+    <details class="panel fold" id="pPads">
       <summary><h2>Pads</h2></summary>
       <div class="pbody">
         <div class="erow">
@@ -299,7 +300,7 @@ details.panel>summary:hover h2{color:var(--acc)}
         <p class="hint">Tap a pad, or press 1–8 and Q–I on a keyboard. MIDI notes from C1 (36) play pads 1–16. The pads cut the selection, or the whole sound when nothing is selected. Record pattern turns what you play into a new sound; the sound before it is kept as a take.</p>
       </div>
     </details>
-    <details class="panel fold" id="pGen" open>
+    <details class="panel fold" id="pGen">
       <summary><h2>Generate data</h2></summary>
       <div class="pbody">
         <div class="field"><label for="gStyle">Style</label>
@@ -324,7 +325,7 @@ details.panel>summary:hover h2{color:var(--acc)}
         <p class="hint">Draws a random picture and plays its raw pixels, the way the sample does: vertical stripes turn into pitches, things that change down the picture turn into rhythm. Picture → sound paints a picture into the spectrogram (bright = loud, top = high), lasting the chosen length. <b>Tones</b> stacks stripes into chords, <b>Drones</b> uses slow gradients, <b>Rhythm</b> chops a random picture's bytes into gated slices, stutters and clicks on a looping beat, <b>Noise</b> crackles. For Rhythm you can set the tempo; leave it blank for a random one. The same style, length, tempo and seed always make the same data.</p>
       </div>
     </details>
-    <details class="panel fold" id="pEdit" open>
+    <details class="panel fold" id="pEdit">
       <summary><div class="edit-head"><h2>Edit</h2><span class="meta" id="selInfo">Drag across the waveform to select a part</span></div></summary>
       <div class="pbody">
       <div class="erow">
@@ -401,7 +402,7 @@ details.panel>summary:hover h2{color:var(--acc)}
       <p class="hint">Sound effects use the Glitch amount too: delay and reverb tails ring on past the selection, mixed over what follows. Rhythmize cuts the selection into a 16-step beat at the tempo you set: hits sets how short and dense the pattern is, chop how often hits re-trigger earlier slices or jump elsewhere, glitch how often single hits get reversed, ratcheted, crushed, pitched or stuttered. Presets chain several effects in one press and follow the Glitch amount; one Undo takes the whole preset back. Glitch effects keep the selection's length, so the timing around it stays put; amount goes from subtle (1) to wrecked (5), and each press is a new random take. Extend cuts the selection (or the whole sound) into pieces, on its beat when it has one, and strings them into a new sequence placed right after it; each press makes a different take. Erase and Boost paint straight onto the spectrogram: each stroke is one edit, and Undo takes it back. Each tool here works on the selection, or on the whole sound when nothing is selected. Delete removes the selection; Crop keeps only the selection. After a stretch the new, longer part stays selected, so you can stack them. Edits survive changes to the import settings: they're replayed on the new reading of the file.</p>
       </div>
     </details>
-    <details class="panel fold" id="pExp" open>
+    <details class="panel fold" id="pExp">
       <summary><h2>Export</h2></summary>
       <div class="pbody">
       <div class="erow">
@@ -424,7 +425,7 @@ details.panel>summary:hover h2{color:var(--acc)}
       <p class="hint" id="expHint">Saves the sound as it is now, with your edits and the gain. For Ableton: select a loop, tick loop-ready and tempo in name, and drop the file into Live.</p>
       </div>
     </details>
-    <details class="panel fold" id="pSes" open>
+    <details class="panel fold" id="pSes">
       <summary><h2>Session</h2></summary>
       <div class="pbody">
         <div class="erow">
@@ -922,7 +923,7 @@ const P = { ctx: null, src: null, gainNode: null, startedAt: 0, from: 0, rate: 4
 function playPos() {
   if (P.src) {
     const t = P.ctx.currentTime - P.startedAt + P.from, d = S.chans[0].length / P.rate;
-    const [a, b] = P.region || [0, d], loop = $('loop').checked;
+    const [a, b] = P.region || [0, d], loop = $('loop').checked || (!!P.region && $('loopSel').checked);
     if (t < b) return t;
     return loop && b > a ? a + (t - a) % (b - a) : b;
   }
@@ -978,7 +979,7 @@ function play(from, region) {
     const len = S.chans[0].length;
     const buf = P.ctx.createBuffer(S.chans.length, len, S.rate);
     S.chans.forEach((ch, c) => buf.copyToChannel(ch, c));
-    const src = P.ctx.createBufferSource(); src.buffer = buf; src.loop = $('loop').checked;
+    const src = P.ctx.createBufferSource(); src.buffer = buf; src.loop = $('loop').checked || (!!region && $('loopSel').checked);
     src.connect(P.gainNode); { const gn = P.gainNode.gain, t0 = P.ctx.currentTime; gn.cancelScheduledValues(t0); gn.setValueAtTime(0, t0); gn.linearRampToValueAtTime(UG(), t0 + 0.06); }
     const dur = len / S.rate; from = Math.max(0, Math.min(dur - 0.001, from ?? P.paused));
     if (from >= dur - 0.01) from = 0;
@@ -993,7 +994,8 @@ function play(from, region) {
     const tick = () => { drawFrame(); updateTime(); logoLevel(); P.raf = requestAnimationFrame(tick); }; tick();
   } catch (e) { setStatus('bad', 'This browser can’t play at ' + S.rate + ' Hz'); toast('Playback failed at this sample rate. Try 48000.'); }
 }
-$('playBtn').onclick = () => P.src ? stop(true) : play();
+const loopingSel = () => $('loopSel').checked && S.sel && S.chans.length;
+$('playBtn').onclick = () => { if (P.src) { stop(true); return; } if ($('loopSel').checked && !S.sel) toast('Drag across the waveform to choose the part to loop.'); loopingSel() ? play(0, selRegion()) : play(); };
 $('stopBtn').onclick = () => stop(false);
 
 /* ---------- slice pads: cut the selection (or the whole sound) into 8 or 16 slices, at the hits or evenly, and play them ---------- */
@@ -1083,7 +1085,11 @@ function gainChanged() {
 }
 $('gain').addEventListener('input', gainChanged);
 $('gain').addEventListener('dblclick', () => { $('gain').value = 0; gainChanged(); });
-$('loop').onchange = () => { if (P.src) { const r = P.region; play(playPos(), r); } };
+$('loop').onchange = () => { if ($('loop').checked) $('loopSel').checked = false; if (P.src) { const r = P.region; play(playPos(), r); } };
+$('loopSel').onchange = () => {
+  if ($('loopSel').checked) { $('loop').checked = false; if (!S.sel) toast('Drag across the waveform to choose the part to loop.'); }
+  if (P.src) { if (loopingSel()) play(0, selRegion()); else play(playPos()); } // switch on the fly
+};
 let drag = null;
 const fracAt = e => { const r = cv.getBoundingClientRect(), k = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); return S.view[0] + k * (S.view[1] - S.view[0]); };
 $('stage').addEventListener('pointerdown', e => {
@@ -1099,7 +1105,7 @@ $('stage').addEventListener('pointermove', e => {
 });
 const endDrag = e => {
   if (!drag) return; const d = drag; drag = null;
-  if (d.moved) { if (S.sel[1] - S.sel[0] < 1e-6) S.sel = null; updateEdit(); drawFrame(); return; }
+  if (d.moved) { if (S.sel[1] - S.sel[0] < 1e-6) S.sel = null; updateEdit(); drawFrame(); if (P.src && loopingSel()) play(0, selRegion()); return; } // a new selection takes over a running selection loop
   S.sel = null; updateEdit();
   const t = d.k * S.chans[0].length / S.rate; P.paused = t; play(t);
 };
