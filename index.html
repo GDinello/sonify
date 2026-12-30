@@ -945,10 +945,9 @@ function pcmWav(chans, rate) {
   let p = 44; for (let i = 0; i < len; i++) for (let c = 0; c < nch; c++) { dv.setInt16(p, Math.max(-32768, Math.min(32767, Math.round(chans[c][i] * 32767))), true); p += 2; }
   return out;
 }
-async function startRec() {
+async function startRec(ctx) { // ctx was created during the tap itself: iPhones only start audio from a tap, and the permission prompt below breaks that link
   stop(false);
   const src = $('recSrc').hidden ? 'mic' : $('recSrc').value, raw = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
-  try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch (e) {}
   let stream;
   try {
     if (src === 'tab') {
@@ -958,16 +957,15 @@ async function startRec() {
     } else stream = await navigator.mediaDevices.getUserMedia({ audio: Object.assign({ channelCount: { ideal: 2 } }, raw) });
   } catch (e) {
     try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (err) {}
+    try { ctx.close(); } catch (err) {}
     toast(e.name === 'NotAllowedError' ? (src === 'tab' ? 'Sharing was cancelled or blocked.' : 'Sonify isn’t allowed to use the microphone. Allow it in the browser’s site settings, then try again.')
       : e.name === 'NoAudio' ? 'No sound came with that share. In the share dialog, pick a tab and tick “Share tab audio” (or share the whole screen with system audio).'
       : e.name === 'NotFoundError' ? 'No microphone was found.' : 'Recording couldn’t start: ' + (e.message || e.name));
     return;
   }
-  const ctx = new (window.AudioContext || window.webkitAudioContext)();
-  if (ctx.state === 'suspended') await ctx.resume();
-  const node = ctx.createMediaStreamSource(stream), proc = ctx.createScriptProcessor(4096, 2, 2), mute = ctx.createGain();
-  mute.gain.value = 0; // the processor must be connected to run, but nothing should be heard
-  Object.assign(REC, { on: true, stream, ctx, nodes: [node, proc, mute], bufs: [[], []], len: 0, rate: ctx.sampleRate, t0: performance.now(), live: new Float32Array(ctx.sampleRate * 10) });
+  if (ctx.state !== 'running') { try { await Promise.race([ctx.resume(), new Promise(r => setTimeout(r, 1000))]); } catch (e) {} } // never wait forever on a paused context
+  const node = ctx.createMediaStreamSource(stream), proc = ctx.createScriptProcessor(4096, 2, 2);
+  Object.assign(REC, { on: true, stream, ctx, nodes: [node, proc], bufs: [[], []], len: 0, rate: ctx.sampleRate, t0: performance.now(), live: new Float32Array(ctx.sampleRate * 10) });
   S.ops = []; S.sel = null; S.view = [0, 1]; S.recording = true; $('fname').textContent = 'recording…'; $('fsize').textContent = ''; $('ftype').textContent = 'live input';
   proc.onaudioprocess = e => {
     if (!REC.on) return;
@@ -978,7 +976,12 @@ async function startRec() {
     REC.len += e.inputBuffer.length;
     if (REC.len >= REC.rate * REC_MAX_S) stopRec();
   };
-  node.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
+  node.connect(proc); proc.connect(ctx.destination); // the processor only runs when connected to the output; it writes nothing, so nothing is heard
+  setTimeout(() => { // a watchdog: say so if no sound has arrived, instead of failing silently
+    if (!REC.on || REC.len > 0) return;
+    try { REC.ctx.resume(); } catch (e) {}
+    setTimeout(() => { if (REC.on && REC.len === 0) toast('No sound is arriving from the microphone. Tap Stop, then Record again. If it keeps happening, reload the page.'); }, 1200);
+  }, 1500);
   stream.getAudioTracks().forEach(t => t.addEventListener('ended', () => { if (REC.on) stopRec(); }));
   const btn = $('recBtn'); btn.classList.add('on'); $('recSrc').disabled = true;
   const tick = () => {
@@ -1007,7 +1010,14 @@ function stopRec() {
   load(pcmWav(chans, REC.rate), 'recording ' + stamp + '.wav');
   toast('Recorded ' + fmtTime(n / REC.rate) + (chans.length > 1 ? ' in stereo' : '') + '. It’s a WAV file now: read it as 8-bit, float or µ-law to bend it.');
 }
-$('recBtn').onclick = () => { REC.on ? stopRec() : startRec(); };
+$('recBtn').onclick = () => {
+  if (REC.on) { stopRec(); return; }
+  // set up audio right here, during the tap, before any permission prompt
+  try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch (e) {}
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  try { ctx.resume(); } catch (e) {}
+  startRec(ctx);
+};
 
 const CAN_HANDOFF = !window.claude && /^https?:$/.test(location.protocol) && 'indexedDB' in window;
 if (CAN_HANDOFF) $('toDbBtn').hidden = false;
