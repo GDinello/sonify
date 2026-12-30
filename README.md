@@ -63,7 +63,3 @@ Open any file in the browser and hear its raw bytes as sound, like Audacity's
 
 It's a single `index.html`. Open it in a browser, or publish it with GitHub Pages:
 Settings → Pages → Deploy from a branch → `main` / root.
-
-## Sonify in Ableton Live
-
-The [`max-for-live`](max-for-live/) folder has two Max for Live devices for Live 12.2 or newer: **Sonify Glitch**, an audio effect that glitches any track in time with the song, and **Sonify Loader**, an instrument that turns any dropped file into sound and plays its slices from MIDI notes.

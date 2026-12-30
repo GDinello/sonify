@@ -8,7 +8,8 @@ Give it this file and the repository. Written at the end of a long Claude Code s
 The person builds glitch tools for sound and image, uses Ableton Live 12.2 or newer (so Max 9, scripts inside the device),
 and runs workshops. Instructions they gave along the way:
 
-- **Push everything to GitHub** (GDinello/sonify, GDinello/databender) and keep the Claude artifacts of the web apps in step.
+- **Push the web apps to GitHub** (GDinello/sonify, GDinello/databender) and keep their Claude artifacts in step.
+  The Max for Live devices stay off GitHub until they are finished and the person is happy with them.
 - **Loudness safety comes first.** Generated or decoded sound must never be loud: in the web app the peak is 0.25 and the
   average is capped at -24 dB; devices use soft limiters and fades. Nothing should be able to hurt speakers or ears by mistake.
 - **Show drawings before building a new look**, and wait for approval. Call the pictures "drawings", never screenshots, and
@@ -29,7 +30,10 @@ and runs workshops. Instructions they gave along the way:
 - Both also exist as Claude artifacts (Sonify: f2419591-6814-4378-881f-24d1cb8c222c, Databender:
   00ccab3b-48e6-4696-b262-ca3f6de3e649); the Send buttons only work on GitHub Pages, where both share one address.
 
-## The Max for Live devices (`max-for-live/`)
+## The Max for Live devices (in the project's files, not here)
+
+Since 30 December 2026 they live in the Claude project's shared folder, `/mnt/project-files/max-for-live/`: source, `.amxd` files and
+`NOTES.md`, which has the latest state. The final versions come back here later. Older versions are in this repository's history.
 
 Built from Node scripts with the person's two saved skills, **tidy-max-for-live** (layout tools `tidy.js`, tidy commented
 patches, right-angle cords, panel sections) and **max-for-live-audio-effects** (gen~ sound, picture controls, dice, testing).
@@ -50,22 +54,12 @@ Rebuild with `node build.js` (must print `tidy`), test with `node test.js`.
 played from C1 up; Shot / Gate / Loop / Rhythm (a 16-step beat from the slices while Live plays; Hits, Chop, Glitch, Lock).
 `loader.js` reads files, `player.genexpr` plays, `beat.js` makes the pattern, `face.js` draws.
 
-## Where it stands: broken in Live
+## Where the devices stand
 
-All checks pass in a Node simulation (Glitch 72, Loader 50 + 15), but **the first try in Live (Glitch, commit f542a28) failed**:
-- **No pictures:** Live draws the section background (`skin`, also a v8ui) and the plain Live controls (Rate tabs, Mix dial,
-  Every menu, Auto button), but none of Glitch's own pictures: the eight bars, GLITCH button, dice, chance, ADVANCED.
-  So v8ui works in itself; the picture scripts (`var ROLE`, `var PARAMS = [...]`, then `common.js`, then `face.js`) most
-  likely throw when they load or paint. The simulation stubs mgraphics and would not catch every error Max raises.
-- **All sound blocked:** most likely the gen~ code does not compile in Max (then gen~ outputs silence). The simulation
-  translates GenExpr to JavaScript and can't catch GenExpr compile errors.
-- **Rate tabs read "1/":** the live.tab cells are too narrow for "1/16" in Live's font; the tiles need to be drawn by a
-  picture over a see-through tab, or the tab made wider.
+The first try in Live (Glitch, commit f542a28) failed: no pictures and no sound. Both devices were repaired on 30 December 2026
+from Max's documentation and the simulation; the repaired versions have not run in Live yet. `NOTES.md` in the project's folder
+has the causes, the repairs and what to try next.
 
-**First step for the next session:** ask the person to open the device in the Max editor (the wrench/edit button on the
-device) and copy the red lines from the **Max Console** (Window > Max Console). Those give the gen~ compile error and the
-v8ui script errors with line numbers. Fix those first, before anything new. Then check the Loader the same way: it uses the
-same kinds of scripts and was never loaded in Live either.
-
-Lessons so far for gen~ (also in the skill): names first used inside `{ }` are gone after it; avoid names that are gen~
-operators or constants (mix, rate, step, gt, e were renamed); a Param can't be written to.
+Lessons so far for gen~ (also in the skill): functions stand before every Param, History and Data; names first used inside `{ }`
+are gone after it; avoid names that are gen~ operators or constants (mix, rate, step, gt, e were renamed); a Param can't be written
+to. For picture scripts: never call anything `box`, Max owns that name.
