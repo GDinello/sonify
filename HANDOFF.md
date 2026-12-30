@@ -23,7 +23,7 @@ and runs workshops. Instructions they gave along the way:
 - **Sonify**: `index.html` in GDinello/sonify, live at https://gdinello.github.io/sonify/. Plays any file's raw bytes as sound
   (like Audacity's raw import): encodings, byte order, channels, offset, rate (default 48000), WAV/MP3 export, waveform and
   paintable spectrogram, select (snaps to zero crossings), stretch x2/x4/x10 and back, crop, cut, extend, glitch effects and
-  presets, Rhythmize (chop and glitch amounts), Generate (with BPM and a Rhythm style), recording with a live view, loop
+  presets (Pitch madness took Wobble's place, 30 December), Rhythmize (chop and glitch amounts), Generate (with BPM and a Rhythm style), recording with a live view, loop
   all / loop selection, collapsible panels (closed by default), send to and from Databender.
 - **Databender**: GDinello/databender, live at https://gdinello.github.io/databender/. The glitch image editor; collapsible
   panels; receives sounds from Sonify and sends pictures back (classic databend round trip through an uncompressed bitmap).

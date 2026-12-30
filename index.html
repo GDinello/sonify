@@ -387,7 +387,7 @@ details.panel>summary:hover h2{color:var(--acc)}
         <button class="btn" data-fx="crush" title="Fewer bits and a lower sample rate">Crush</button>
         <button class="btn" data-fx="tapestop" title="Slow down to a halt, pitch dropping">Tape stop</button>
         <button class="btn" data-fx="skip" title="A skipping CD: short loops while it limps forward">Skip</button>
-        <button class="btn" data-fx="wobble" title="Warped tape: the speed drifts and wavers">Wobble</button>
+        <button class="btn" data-fx="pitch" title="Jumps to a new pitch in time with the Rhythm tempo: octaves and fifths, up and down. A higher amount jumps more often, further and faster">Pitch madness</button>
         <label for="fxAmt">amount <input type="range" id="fxAmt" min="1" max="5" value="3"></label>
       </div>
       <div class="erow" role="group" aria-label="Extend">
@@ -405,7 +405,7 @@ details.panel>summary:hover h2{color:var(--acc)}
         <button class="btn" id="eClear">Clear all edits</button>
         <span class="unit" id="editCount"></span>
       </div>
-      <p class="hint">Sound effects use the Glitch amount too: delay and reverb tails ring on past the selection, mixed over what follows. Rhythmize cuts the selection into a 16-step beat at the tempo you set: hits sets how short and dense the pattern is, chop how often hits re-trigger earlier slices or jump elsewhere, glitch how often single hits get reversed, ratcheted, crushed, pitched or stuttered. Presets chain several effects in one press and follow the Glitch amount; one Undo takes the whole preset back. Glitch effects keep the selection's length, so the timing around it stays put; amount goes from subtle (1) to wrecked (5), and each press is a new random take. Extend cuts the selection (or the whole sound) into pieces, on its beat when it has one, and strings them into a new sequence placed right after it; each press makes a different take. Erase and Boost paint straight onto the spectrogram: each stroke is one edit, and Undo takes it back. Each tool here works on the selection, or on the whole sound when nothing is selected. Delete removes the selection; Crop keeps only the selection. After a stretch the new, longer part stays selected, so you can stack them. Edits survive changes to the import settings: they're replayed on the new reading of the file.</p>
+      <p class="hint">Sound effects use the Glitch amount too: delay and reverb tails ring on past the selection, mixed over what follows. Rhythmize cuts the selection into a 16-step beat at the tempo you set: hits sets how short and dense the pattern is, chop how often hits re-trigger earlier slices or jump elsewhere, glitch how often single hits get reversed, ratcheted, crushed, pitched or stuttered. Pitch madness jumps to new pitches in time with the Rhythm tempo. Presets chain several effects in one press and follow the Glitch amount; one Undo takes the whole preset back. Glitch effects keep the selection's length, so the timing around it stays put; amount goes from subtle (1) to wrecked (5), and each press is a new random take. Extend cuts the selection (or the whole sound) into pieces, on its beat when it has one, and strings them into a new sequence placed right after it; each press makes a different take. Erase and Boost paint straight onto the spectrogram: each stroke is one edit, and Undo takes it back. Each tool here works on the selection, or on the whole sound when nothing is selected. Delete removes the selection; Crop keeps only the selection. After a stretch the new, longer part stays selected, so you can stack them. Edits survive changes to the import settings: they're replayed on the new reading of the file.</p>
       </div>
     </details>
     <details class="panel fold" id="pExp">
@@ -552,8 +552,9 @@ function decode() {
   let gain = 1;
   if ($('norm').checked && peak > 0) gain = (Math.min(0.5, Math.max(0.01, +$('target').value || 0.25))) / peak;
   // loudness cap: dense noise has almost the same average level as its peak, so a peak target alone is not enough
+  // every sample counts: in raw bytes the odd and even samples can have very different levels
   let sq = 0, cnt = 0;
-  for (const ch of chans) for (let i = 0; i < ch.length; i += 2) { const v = ch[i]; sq += v * v; cnt++; }
+  for (const ch of chans) for (let i = 0; i < ch.length; i++) { const v = ch[i]; sq += v * v; cnt++; }
   const rms = cnt ? Math.sqrt(sq / cnt) : 0;
   if ($('cap').checked && rms > 0) {
     const capLin = 10 ** (Math.min(-12, Math.max(-40, +$('capDb').value || -24)) / 20);
@@ -1091,7 +1092,7 @@ function gainChanged() {
 }
 $('gain').addEventListener('input', gainChanged);
 $('gain').addEventListener('dblclick', () => { $('gain').value = 0; gainChanged(); });
-$('loop').onchange = () => { if ($('loop').checked) $('loopSel').checked = false; if (P.src) { const r = P.region; play(playPos(), r); } };
+$('loop').onchange = () => { if ($('loop').checked) $('loopSel').checked = false; if (P.src) { const r = $('loop').checked ? null : P.region; play(playPos(), r); } };
 $('loopSel').onchange = () => {
   if ($('loopSel').checked) { $('loop').checked = false; if (!S.sel) toast('Drag across the waveform to choose the part to loop.'); }
   if (P.src) { if (loopingSel()) play(0, selRegion()); else play(playPos()); } // switch on the fly
@@ -1761,7 +1762,42 @@ function glitchFx(seg, op) {
       }
       break;
     }
-    case 'wobble': { // warped tape: deep, uneven speed changes, random jumps and (at high amounts) dropouts
+    case 'pitch': { // pitch madness, as in the Sonify Glitch device: jumps to a new pitch in time, the length stays the same
+      const am = k / 5, range = op.range ?? [7, 12, 12, 19, 24][k - 1], glide = op.glide ?? 0, semis = op.free ? null : [7, 12, 19, 24].filter(x => x <= range);
+      let step = SR * 60 / Math.max(40, Math.min(300, op.bpm || 120)) * (op.beats ?? [1, 0.5, 0.5, 0.25, 0.25][k - 1]); // 1/4, 1/8 or 1/16 notes
+      while (step > len / 4 && step > SR * 0.06) step /= 2; // a short selection still gets a few jumps
+      const jumps = []; // [where it starts, how long it is, semitones]
+      for (let q = 0; q * step < len; q++) {
+        const n = R() < (am - 0.4) * 1.2 ? 2 + Math.floor(R() * 3) : 1; // at higher amounts some steps break into two to four quick jumps
+        for (let j = 0; j < n; j++) {
+          const way = R() < 0.5 ? 1 : -1, far = R() * range * (0.25 + 0.75 * am), go = R() < 0.3 + am * 0.7;
+          jumps.push([(q + j / n) * step, step / n, go ? way * (semis ? semis.find(x => x >= far) ?? semis[semis.length - 1] : far) : 0]);
+        }
+      }
+      if (!jumps.some(x => x[2])) jumps[jumps.length >> 1][2] = semis ? semis[0] : range / 2; // never a press that does nothing
+      // two reading heads run through the sound faster or slower and take over from each other
+      const G = Math.min(SR * 0.06, len / 2), al = 1 - Math.exp(-2 * Math.PI * 4500 / SR), ah = 1 - Math.exp(-2 * Math.PI * 35 / SR), xf = Math.max(1, Math.min(SR * 0.005, len / 8));
+      const soft = new Float32Array(len); let l1 = 0, l2 = 0; for (let i = 0; i < len; i++) { l1 += al * (seg[i] - l1); l2 += al * (l1 - l2); soft[i] = l2; }
+      const at = (d, p) => { p = Math.max(0, Math.min(len - 1, p < 0 ? -p : p > len - 1 ? 2 * (len - 1) - p : p)); const i = Math.floor(p), f = p - i; return d[i] * (1 - f) + d[Math.min(len - 1, i + 1)] * f; };
+      let q = -1, to = 0, cur = 0, slide = 0, sp = 1, t = 0.5, low = 0, wet = 0;
+      for (let i = 0; i < len; i++) {
+        while (q + 1 < jumps.length && i >= jumps[q + 1][0]) { q++; to = jumps[q][2]; slide = (to - cur) / Math.max(48, glide * jumps[q][1]); }
+        if (cur !== to) { cur = Math.abs(to - cur) <= Math.abs(slide) ? to : cur + slide; sp = 2 ** (cur / 12); }
+        t += (1 - sp) / G; t -= Math.floor(t);
+        const w = Math.sin(Math.PI * t) ** 2, pa = i - (t - 0.5) * G, pb = i - ((t + 0.5) % 1 - 0.5) * G, up = Math.max(0, Math.min(1, sp - 1));
+        let v = at(seg, pa) * w + at(seg, pb) * (1 - w);
+        if (up) v += (at(soft, pa) * w + at(soft, pb) * (1 - w) - v) * up; // jumps up lose their highs and some level: nothing piercing
+        v *= Math.max(1, sp) ** -0.4; low += (v - low) * ah; v -= low; // jumps down: no rumble below 35 Hz
+        wet = cur === 0 && to === 0 ? Math.max(0, wet - 1 / xf) : Math.min(1, wet + 1 / xf);
+        const m = Math.min(wet, i / xf, (len - 1 - i) / xf); // the plain sound at both edges, so the joins don't click
+        out[i] = seg[i] * (1 - m) + v * m;
+      }
+      let e0 = 0, e1 = 0, top = 0; for (let i = 0; i < len; i++) { e0 += seg[i] ** 2; e1 += out[i] ** 2; top = Math.max(top, Math.abs(out[i])); }
+      const g = Math.min(1, e1 > 0 ? Math.sqrt(e0 / e1) : 1, top > 0 ? peak / top : 1); // never louder than the sound was, in peak or on average
+      if (g < 1) for (let i = 0; i < len; i++) out[i] *= g;
+      break;
+    }
+    case 'wobble': { // no longer has a button (Pitch madness took its place); kept so takes saved with it still sound the same. Warped tape: deep, uneven speed changes, random jumps and (at high amounts) dropouts
       const depth = [0.05, 0.1, 0.16, 0.24, 0.35][k - 1], f1 = 0.7 + R() * 2.5, f2 = 4 + R() * 6; let p = 0, drift = 0, jump = 1, drop = 0;
       for (let i = 0; i < len; i++) {
         const t = i / SR;
@@ -1890,17 +1926,17 @@ const clampK = k => Math.max(1, Math.min(5, k));
 const PRESETS = {
   radio: k => [{ fx: 'band', k }, { fx: 'crush', k: clampK(k - 1) }, { fx: 'static', k }, { fx: 'chop', k: clampK(k - 2) }],
   cdskip: k => [{ fx: 'skip', k: clampK(k + 1) }, { fx: 'crush', k: 1 }],
-  tape: k => [{ fx: 'wobble', k: clampK(k + 1) }, { fx: 'muffle', k }, { fx: 'tapestop', k: clampK(k - 2) }], // warped most of the way, stopping near the end
+  tape: k => [{ fx: 'pitch', k: clampK(k + 1), free: true, range: 5, glide: 1, beats: 0.5 }, { fx: 'muffle', k }, { fx: 'tapestop', k: clampK(k - 2) }], // warped most of the way, stopping near the end
   beat: k => [{ fx: 'roll', k }, { fx: 'stutter', k }],
   cutup: k => [{ fx: 'shuffle', k: clampK(k + 1) }, { fx: 'chop', k: clampK(k - 2) }],
   datarot: k => [{ fx: 'bitflip', k }, { fx: 'byteswap', k: clampK(k - 1) }, { fx: 'skip', k: clampK(k - 2) }],
-  frozen: k => [{ t: 'stretch', f: [2, 2, 4, 4, 10][k - 1], mode: 'granular' }, { fx: 'wobble', k: clampK(k - 2) }, { fx: 'muffle', k: 1 }],
+  frozen: k => [{ t: 'stretch', f: [2, 2, 4, 4, 10][k - 1], mode: 'granular' }, { fx: 'pitch', k: clampK(k - 2), free: true, range: 3, glide: 1, beats: 2 }, { fx: 'muffle', k: 1 }],
 };
-function presetSteps(name, k, seed) {
+function presetSteps(name, k, seed, bpm) {
   let steps;
-  if (name === 'surprise') { const R = rng(seed), pool = ['stutter', 'roll', 'shuffle', 'chop', 'crush', 'tapestop', 'skip', 'wobble', 'band', 'bitflip', 'muffle'], n = 2 + Math.floor(R() * 2), pick = new Set(); while (pick.size < n) pick.add(pool[Math.floor(R() * pool.length)]); steps = [...pick].map(fx => ({ fx, k })); }
+  if (name === 'surprise') { const R = rng(seed), pool = ['stutter', 'roll', 'shuffle', 'chop', 'crush', 'tapestop', 'skip', 'pitch', 'band', 'bitflip', 'muffle'], n = 2 + Math.floor(R() * 2), pick = new Set(); while (pick.size < n) pick.add(pool[Math.floor(R() * pool.length)]); steps = [...pick].map(fx => ({ fx, k })); }
   else steps = PRESETS[name](k);
-  return steps.map((st, i) => Object.assign({ t: 'fx' }, st, { seed: seed + (i + 1) * 7919 }));
+  return steps.map((st, i) => Object.assign({ t: 'fx', bpm }, st, { seed: seed + (i + 1) * 7919 }));
 }
 /* delay and reverb tails: the selection feeds the effect, and the wet signal is mixed over the selection and what follows */
 function tailWet(seg, op) {
@@ -1979,14 +2015,24 @@ function edit(op) {
   if (op.t === 'chain' && op.steps.some(st => st.t === 'stretch') && len + segLen * (Math.max(...op.steps.map(st => st.f || 1)) - 1) > MAX_FRAMES * 2) { toast('That would make the sound longer than 20 minutes. Select a shorter part.'); return; }
   if (op.t === 'extend' && segLen < S.rate * 0.2) { toast('Select at least 0.2 s of sound to extend from.'); return; }
   if (op.t === 'extend' && len + segLen * op.amt > MAX_FRAMES * 2) { toast('That would make the sound longer than 20 minutes. Select a shorter part or add less.'); return; }
-  const wasPlaying = !!P.src; stop(false);
+  const wasPlaying = !!P.src, wasRegion = P.region, at = Math.round(playPos() * P.rate); stop(false);
   op.a = a; op.b = b; op.selBefore = S.sel;
   S.ops.push(op);
   S.sel = applyOp(op);
   if (S.sel && S.sel[0] === 0 && S.sel[1] === 1 && !op.selBefore) S.sel = null;
   S.view = [0, 1];
   updateStats(); draw(); updateEdit();
-  if (wasPlaying) S.sel ? play(0, selRegion()) : play(0);
+  if (!wasPlaying) return;
+  if ($('loop').checked && !wasRegion) play(placeAfter(op, at, len, segLen) / S.rate); // Loop all: the whole sound goes on from the same place
+  else S.sel ? play(0, selRegion()) : play(0);
+}
+/* where a playing position (in samples) ends up after an edit */
+function placeAfter(op, i, len, segLen) {
+  const a = Math.round(op.a * len), b = a + segLen, grown = S.chans[0].length - len;
+  if (op.t === 'crop') return i >= a && i < b ? i - a : 0;
+  if (op.t === 'tail' || i < a) return i;
+  if (i >= b) return i + grown;
+  return op.t === 'extend' ? i : a + (i - a) * (segLen + grown) / segLen;
 }
 function selRegion() { const d = S.chans[0].length / S.rate; return [S.sel[0] * d, S.sel[1] * d]; }
 function updateEdit() {
@@ -2003,8 +2049,8 @@ document.querySelectorAll('[data-f]').forEach(b => b.onclick = () => edit({ t: '
 $('rzBtn').onclick = () => { const bpm = Math.max(40, Math.min(300, Math.round(+$('rzBpm').value) || 120)); $('rzBpm').value = bpm; edit({ t: 'fx', fx: 'rhythmize', k: +$('rzHits').value, chop: +$('rzChop').value, gl: +$('rzGl').value, bpm, seed: 1 + Math.floor(Math.random() * 1e9) }); };
 $('rzBpm').addEventListener('keydown', e => { if (e.key === 'Enter') $('rzBtn').click(); });
 document.querySelectorAll('[data-tail]').forEach(b => b.onclick = () => edit({ t: 'tail', kind: b.dataset.tail, k: +$('fxAmt').value, bpm: Math.round(+$('rzBpm').value) || 120 }));
-document.querySelectorAll('[data-preset]').forEach(b => b.onclick = () => { const seed = 1 + Math.floor(Math.random() * 1e9); edit({ t: 'chain', name: b.dataset.preset, steps: presetSteps(b.dataset.preset, +$('fxAmt').value, seed) }); });
-document.querySelectorAll('[data-fx]').forEach(b => b.onclick = () => edit({ t: 'fx', fx: b.dataset.fx, k: +$('fxAmt').value, seed: 1 + Math.floor(Math.random() * 1e9) }));
+document.querySelectorAll('[data-preset]').forEach(b => b.onclick = () => { const seed = 1 + Math.floor(Math.random() * 1e9); edit({ t: 'chain', name: b.dataset.preset, steps: presetSteps(b.dataset.preset, +$('fxAmt').value, seed, Math.round(+$('rzBpm').value) || 120) }); });
+document.querySelectorAll('[data-fx]').forEach(b => b.onclick = () => edit({ t: 'fx', fx: b.dataset.fx, k: +$('fxAmt').value, bpm: Math.round(+$('rzBpm').value) || 120, seed: 1 + Math.floor(Math.random() * 1e9) }));
 $('eExt').onclick = () => edit({ t: 'extend', amt: +$('xAmt').value, vr: $('xVar').value, seed: 1 + Math.floor(Math.random() * 1e9) });
 $('eRev').onclick = () => edit({ t: 'reverse' });
 $('eDel').onclick = () => edit({ t: 'delete' });

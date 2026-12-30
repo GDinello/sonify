@@ -39,7 +39,8 @@ Open any file in the browser and hear its raw bytes as sound, like Audacity's
   separate controls for how dense the hits are, how much they're chopped (re-triggered or
   jumping around the selection) and how often single hits get glitched.
 - **Glitch effects** on the selection: Stutter, Roll (beat-repeat), Shuffle, Chop (rhythmic gate),
-  Crush, Tape stop, Skip (skipping CD) and Wobble, with an amount from 1 to 5. They keep the
+  Crush, Tape stop, Skip (skipping CD) and Pitch madness (jumps to new pitches in time with the
+  Rhythm tempo), with an amount from 1 to 5. They keep the
   selection's length, and each press is a new random take.
 - **Extend**: generates new material from the selection (or the whole sound) and adds it right
   after. It cuts the source into pieces (on its beat when it has a steady pulse, short grains
