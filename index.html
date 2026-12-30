@@ -273,6 +273,7 @@ details.panel>summary:hover h2{color:var(--acc)}
         <button id="tScrub" data-tool="scrub" aria-pressed="false" title="Hold and drag on the spectrogram to play tiny grains there: up is faster and higher, down slower and lower">Scrub</button>
         <button id="tAdd" data-tool="add" aria-pressed="false" title="Paint new tones onto the spectrogram: a stroke sweeping up becomes a rising tone">Paint tones</button>
       </div>
+      <label for="snapZ" title="Move the edges of a new selection to the nearest zero crossing (within 10 ms), so cuts, loops and exports start and end without a click"><input type="checkbox" id="snapZ" checked> snap to zero</label>
       <label for="bSize">brush <input type="range" id="bSize" min="4" max="60" value="16"></label>
       <label for="bAmt">strength <input type="range" id="bAmt" min="10" max="100" value="100"></label>
       <button class="btn" id="specPng" title="Save the spectrogram as a picture">Save PNG</button>
@@ -1108,8 +1109,25 @@ $('stage').addEventListener('pointermove', e => {
   drag.moved = true; const k = fracAt(e);
   S.sel = [Math.min(drag.k, k), Math.max(drag.k, k)]; updateEdit(); if (!P.src) drawFrame();
 });
+/* move each edge of a selection to the nearest upward zero crossing (of the channel mix) within 10 ms; stays put if there is none.
+   The selection then starts on the first sample at or above zero and ends just before the next rise, like a clean loop point. */
+function snapZero(sel) {
+  const len = S.chans[0].length, win = Math.round(S.rate * 0.01), nch = S.chans.length;
+  const v = i => { let t = 0; for (let c = 0; c < nch; c++) t += S.chans[c][i]; return t / nch; };
+  const snap = f => {
+    const at = Math.round(f * len); if (at <= 0 || at >= len) return f;
+    for (let d = 0; d <= win; d++) for (const i of [at - d, at + d]) {
+      if (i < 1 || i >= len) continue;
+      if (v(i - 1) < 0 && v(i) >= 0) return i / len; // an upward crossing: both edges use the same direction, so joins and loops run on without a jump
+    }
+    return f;
+  };
+  const a = snap(sel[0]), b = snap(sel[1]);
+  return b > a ? [a, b] : sel;
+}
 const endDrag = e => {
   if (!drag) return; const d = drag; drag = null;
+  if (d.moved && S.sel && $('snapZ').checked) S.sel = snapZero(S.sel);
   if (d.moved) { if (S.sel[1] - S.sel[0] < 1e-6) S.sel = null; updateEdit(); drawFrame(); if (P.src && loopingSel()) play(0, selRegion()); return; } // a new selection takes over a running selection loop
   S.sel = null; updateEdit();
   const t = d.k * S.chans[0].length / S.rate; P.paused = t; play(t);

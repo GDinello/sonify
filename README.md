@@ -3,6 +3,8 @@
 Open any file in the browser and hear its raw bytes as sound, like Audacity's
 *Import Raw Data*. Everything runs locally in the page; nothing is uploaded.
 
+- **Snap to zero** (on by default): a new selection's edges move to the nearest upward zero
+  crossing within 10 ms, so cuts, loops and exports from it are clean.
 - **Pads**: cut the selection (or the whole sound) into 8 or 16 slices, at the hits or evenly,
   and play them by tapping, with keys 1–8 and Q–I, or from a MIDI controller (C1 upwards).
   **Record pattern** turns what you play into a new sound and keeps the old one as a take.
