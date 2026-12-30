@@ -246,7 +246,7 @@ details.panel>summary:hover h2{color:var(--acc)}
     <label class="check"><input type="checkbox" id="dc" checked> Remove DC offset</label>
     <label class="check"><input type="checkbox" id="fade" checked> 10 ms fade in and out</label>
     <label class="check"><input type="checkbox" id="tame" checked> Float: silence values beyond ±4</label>
-    <p class="hint">Settings apply as you change them. Raw data is often dense noise or square waves, which sound far louder than their peak suggests. So the loudest moment is normalized to 0.25 (−12 dB, the most allowed is 0.5), and the average loudness is then capped at −24 dB RMS, which brings harsh noise down further. Without normalizing, values are still clipped to ±1. Random bytes read as floats are mostly tiny or enormous, so one giant value would make the rest silent; the float option drops those.</p>
+    <p class="hint">Settings apply as you change them. Raw data is often dense noise or square waves, which sound far louder than their peak suggests. So the loudest moment is normalized to 0.25 (−12 dB, the most allowed is 0.5), and the average loudness is then capped at −24 dB RMS, which brings harsh noise down further. Both limits are applied again after every edit. Without normalizing, values are still clipped to ±1. Random bytes read as floats are mostly tiny or enormous, so one giant value would make the rest silent; the float option drops those.</p>
     </div>
   </details>
  </div>
@@ -550,14 +550,14 @@ function decode() {
   let peak = 0;
   for (const ch of chans) for (let i = 0; i < ch.length; i++) { const a = Math.abs(ch[i]); if (a > peak) peak = a; }
   let gain = 1;
-  if ($('norm').checked && peak > 0) gain = (Math.min(0.5, Math.max(0.01, +$('target').value || 0.25))) / peak;
+  if ($('norm').checked && peak > 0) gain = peakLimit() / peak;
   // loudness cap: dense noise has almost the same average level as its peak, so a peak target alone is not enough
   // every sample counts: in raw bytes the odd and even samples can have very different levels
   let sq = 0, cnt = 0;
   for (const ch of chans) for (let i = 0; i < ch.length; i++) { const v = ch[i]; sq += v * v; cnt++; }
   const rms = cnt ? Math.sqrt(sq / cnt) : 0;
   if ($('cap').checked && rms > 0) {
-    const capLin = 10 ** (Math.min(-12, Math.max(-40, +$('capDb').value || -24)) / 20);
+    const capLin = loudLimit();
     if (rms * gain > capLin) gain = capLin / rms;
   }
   S.rms = Math.min(1, rms * gain);
@@ -568,10 +568,23 @@ function decode() {
   }
   S.chans = chans; S.rate = getRate(); S.peak = peak; S.gain = gain;
   S.imp = { off, frames, enc, le, nch, bps, dcm };
-  for (const op of S.ops) applyOp(op);
+  for (const op of S.ops) { applyOp(op); holdLevels(); }
   setStatus('ok', capped ? 'Cut to the first 10 minutes' : 'Ready');
   if (capped) toast('That is a long sound. Import kept the first 10 minutes of samples; raise the start offset to hear later parts.');
   updateStats(); draw(); updateEdit(); scheduleAutosave(); syncFine(); padLevels();
+}
+const peakLimit = () => Math.min(0.5, Math.max(0.01, +$('target').value || 0.25));
+const loudLimit = () => 10 ** (Math.min(-12, Math.max(-40, +$('capDb').value || -24)) / 20);
+/* after every edit: the whole sound goes back under the peak and loudness limits (those that are switched on). It only ever turns
+   down, by one amount for the whole sound. Undo and re-import replay the edits through here too, so they give the same result. */
+function holdLevels() {
+  let pk = 0, sq = 0, cnt = 0;
+  for (const ch of S.chans) for (let i = 0; i < ch.length; i++) { const v = ch[i], a = v < 0 ? -v : v; if (a > pk) pk = a; sq += v * v; cnt++; }
+  const rms = cnt ? Math.sqrt(sq / cnt) : 0; let k = 1;
+  if ($('norm').checked && pk > peakLimit() * 1.0001) k = peakLimit() / pk;
+  if ($('cap').checked && rms * k > loudLimit() * 1.0001) k = loudLimit() / rms;
+  if (k < 1) for (const ch of S.chans) for (let i = 0; i < ch.length; i++) ch[i] *= k;
+  S.gain *= k; S.rms = rms * k; // the gain is what turns the samples back into the file's own bytes
 }
 function getRate() { return Math.min(384000, Math.max(3000, Math.round(+$('rate').value || 48000))); }
 
@@ -787,12 +800,11 @@ const endStroke = () => {
   const st = SP.stroke; if (!st) return; SP.stroke = null;
   if (!st.pts.length) return;
   const op = { t: 'spectral', mode: st.mode, amt: st.amt, log: st.log, fminR: st.fminR, rt: st.rt, ru: st.ru, pts: st.pts };
-  const wasPlaying = !!P.src, at = playPos(), region = P.region;
-  stop(true); setStatus('busy', 'Painting');
+  setStatus('busy', 'Painting'); // a playing sound goes on until the painted one is ready
   setTimeout(() => {
-    op.selBefore = S.sel; S.ops.push(op); applySpectral(op);
+    op.selBefore = S.sel; S.ops.push(op); applySpectral(op); holdLevels();
     peaks = null; updateStats(); draw(); updateEdit(); setStatus('ok', 'Ready');
-    if (wasPlaying) play(at, region);
+    if (P.src) play(playPos(), P.region);
   }, 0);
 };
 sc.addEventListener('pointerup', endStroke);
@@ -926,10 +938,10 @@ function drawFrame() {
 }
 
 /* ---------- playback ---------- */
-const P = { ctx: null, src: null, gainNode: null, startedAt: 0, from: 0, rate: 44100, raf: 0, paused: 0, region: null };
+const P = { ctx: null, src: null, gainNode: null, env: null, dur: 0, cutAt: -1, startedAt: 0, from: 0, rate: 44100, raf: 0, paused: 0, region: null };
 function playPos() {
   if (P.src) {
-    const t = P.ctx.currentTime - P.startedAt + P.from, d = S.chans[0].length / P.rate;
+    const t = P.ctx.currentTime - P.startedAt + P.from, d = P.dur;
     const [a, b] = P.region || [0, d], loop = $('loop').checked || (!!P.region && $('loopSel').checked);
     if (t < b) return t;
     return loop && b > a ? a + (t - a) % (b - a) : b;
@@ -958,8 +970,14 @@ function unmuteIOS() {
     const pr = keepAlive.play(); if (pr && pr.catch) pr.catch(() => {});
   } catch (e) {}
 }
+function fadeOut(src, env) { // 12 ms, so stopping, or going on after an edit, doesn't click
+  const t = P.cutAt = P.ctx.currentTime, gn = env.gain, now = gn.value;
+  gn.cancelScheduledValues(t); gn.setValueAtTime(now, t); gn.linearRampToValueAtTime(0, t + 0.012);
+  src.onended = () => { src.disconnect(); env.disconnect(); };
+  try { src.stop(t + 0.015); } catch (e) { src.onended(); }
+}
 function stop(keep) {
-  if (P.src) { const p = playPos(); P.src.onended = null; try { P.src.stop(); } catch (e) {} P.src.disconnect(); P.src = null; P.paused = keep ? p : 0; }
+  if (P.src) { const p = playPos(); fadeOut(P.src, P.env); P.src = null; P.paused = keep ? p : 0; }
   else if (!keep) P.paused = 0;
   P.region = null;
   cancelAnimationFrame(P.raf); $('playBtn').textContent = 'Play'; drawFrame(); updateTime(); logoQuiet();
@@ -980,14 +998,16 @@ function wholeBuffer() { // the whole sound as one AudioBuffer, for pads and scr
 }
 function play(from, region) {
   if (!S.chans.length) { toast('Open a file first.'); return; }
-  stop(true);
   try {
     ensureCtx();
     const len = S.chans[0].length;
     const buf = P.ctx.createBuffer(S.chans.length, len, S.rate);
     S.chans.forEach((ch, c) => buf.copyToChannel(ch, c));
+    stop(true); // only now, with the new sound ready: no gap
     const src = P.ctx.createBufferSource(); src.buffer = buf; src.loop = $('loop').checked || (!!region && $('loopSel').checked);
-    src.connect(P.gainNode); { const gn = P.gainNode.gain, t0 = P.ctx.currentTime; gn.cancelScheduledValues(t0); gn.setValueAtTime(0, t0); gn.linearRampToValueAtTime(UG(), t0 + 0.06); }
+    const env = P.ctx.createGain(), t0 = P.ctx.currentTime; src.connect(env); env.connect(P.gainNode); // each playback fades in by itself, while the one before fades out
+    env.gain.setValueAtTime(0, t0); env.gain.linearRampToValueAtTime(1, t0 + (t0 - P.cutAt < 0.02 ? 0.015 : 0.06)); // quicker when it takes over from a playing sound
+    { const gn = P.gainNode.gain; gn.cancelScheduledValues(t0); gn.setTargetAtTime(UG(), t0, 0.005); }
     const dur = len / S.rate; from = Math.max(0, Math.min(dur - 0.001, from ?? P.paused));
     if (from >= dur - 0.01) from = 0;
     if (region) {
@@ -995,11 +1015,11 @@ function play(from, region) {
       if (src.loop) { src.loopStart = region[0]; src.loopEnd = region[1]; src.start(0, from); }
       else src.start(0, from, region[1] - region[0]);
     } else src.start(0, from);
-    P.region = region || null; P.src = src; P.from = from; P.startedAt = P.ctx.currentTime; P.rate = S.rate;
+    P.region = region || null; P.src = src; P.env = env; P.dur = buf.duration; P.from = from; P.startedAt = P.ctx.currentTime; P.rate = S.rate;
     src.onended = () => { if (P.src === src) { P.src = null; P.paused = 0; stop(false); } };
     $('playBtn').textContent = 'Pause';
     const tick = () => { drawFrame(); updateTime(); logoLevel(); P.raf = requestAnimationFrame(tick); }; tick();
-  } catch (e) { setStatus('bad', 'This browser can’t play at ' + S.rate + ' Hz'); toast('Playback failed at this sample rate. Try 48000.'); }
+  } catch (e) { stop(true); setStatus('bad', 'This browser can’t play at ' + S.rate + ' Hz'); toast('Playback failed at this sample rate. Try 48000.'); }
 }
 const loopingSel = () => $('loopSel').checked && S.sel && S.chans.length;
 $('playBtn').onclick = () => { if (P.src) { stop(true); return; } if ($('loopSel').checked && !S.sel) toast('Drag across the waveform to choose the part to loop.'); loopingSel() ? play(0, selRegion()) : play(); };
@@ -1141,9 +1161,9 @@ let dt = 0;
 function changed() {
   clearTimeout(dt); setStatus('busy', 'Decoding');
   dt = setTimeout(() => {
-    const wasPlaying = !!P.src, at = playPos(), oldRate = S.rate, looped = !!P.region;
-    stop(true); decode();
-    const len = S.chans[0]?.length || 0;
+    const wasPlaying = !!P.src, oldRate = S.rate, looped = !!P.region;
+    decode(); // the old version plays on until the new one is ready
+    const len = S.chans[0]?.length || 0, at = playPos(); if (!len || !wasPlaying) stop(true);
     if (P.paused * S.rate >= len) P.paused = 0;
     if (wasPlaying && len) { if (looped && S.sel) play(0, selRegion()); else play(at * oldRate / S.rate); } // a looping selection keeps looping while you scrub
   }, 60);
@@ -1827,20 +1847,31 @@ function glitchFx(seg, op) {
         const g = R() < pGlitch ? ['reverse', 'ratchet', 'crush', 'pitch', 'stutter'][Math.floor(R() * 5)] : '';
         hits.push({ at, src, acc: pat[q], g, sp: R() < 0.5 ? 0.5 : 2, rat: 2 + Math.floor(R() * 3), hold: 4 + Math.floor(R() * 20) });
       }
+      // the hits are cut from the sound without its offset and rumble (below 20 Hz): gating an offset on and off is a thump, not a beat
+      const dry = new Float32Array(len), al = 1 - Math.exp(-2 * Math.PI * 20 / SR); let low = 0, top = 0;
+      { const n = Math.min(len, Math.round(SR * 0.02)); for (let i = 0; i < n; i++) low += seg[i] / n; }
+      for (let i = 0; i < len; i++) { low += al * (seg[i] - low); dry[i] = seg[i] - low; top = Math.max(top, Math.abs(dry[i])); }
+      const from = p => { p = Math.max(0, Math.min(len - 1, p)); const i = Math.floor(p), f = p - i; return dry[i] * (1 - f) + dry[Math.min(len - 1, i + 1)] * f; };
       for (let h = 0; h < hits.length; h++) {
         const { at, src, acc, g, sp, rat, hold } = hits[h], end = Math.min(len, h + 1 < hits.length ? hits[h + 1].at : len, at + Math.round(stepF * 4)), n = end - at;
-        const ratLen = Math.max(64, Math.floor(Math.min(n, stepF) / rat)), stLen = Math.max(32, Math.round(SR * 0.015)); let held = 0;
-        for (let i = at; i < end; i++) {
-          let t = i - at, env = Math.min(1, t / 64) * Math.exp(-t / decay) * Math.min(1, (end - i) / 48), x;
-          if (g === 'reverse') x = read(src + Math.min(n, stepF) - t);
-          else if (g === 'ratchet') { const tt = t % ratLen; env = Math.min(1, tt / 48) * Math.exp(-tt / (decay * 0.5)) * Math.min(1, (ratLen - tt) / 32); x = read(src + tt); }
-          else if (g === 'pitch') x = read(src + t * sp);
-          else if (g === 'stutter') x = read(src + (t < stLen * 4 ? t % stLen : t));
-          else x = read(src + t);
-          if (g === 'crush') { if (t % hold === 0) held = Math.round(x / Math.max(1e-6, peak) * 4) / 4 * peak; x = held; }
-          out[i] = x * env * acc;
+        const ratLen = Math.max(64, Math.floor(Math.min(n, stepF) / rat)), half = Math.max(64, Math.round(stepF / 2)), back = Math.min(n, stepF);
+        // a hit ends when the next one starts, or earlier when it runs out of sound to read; either way it fades over 3 ms instead of being cut
+        const stop = Math.max(1, Math.min(n, g === 'reverse' ? src + back : (len - 1 - src) / (g === 'pitch' ? sp : 1))), rel = Math.max(1, Math.min(Math.max(48, SR * 0.003), stop / 2));
+        const piece = (tt, L, up, down) => Math.max(0, Math.min(1, tt / Math.min(up, L / 3), (L - tt) / Math.min(down, L / 3))); // the short repeats inside a hit fade in and out too
+        let held = 0;
+        for (let t = 0; t < stop; t++) {
+          let env = Math.min(1, t / 64) * Math.exp(-t / decay), x;
+          if (g === 'reverse') x = from(src + back - t);
+          else if (g === 'ratchet') { const tt = t % ratLen; env = Math.exp(-tt / (decay * 0.5)) * piece(tt, ratLen, 48, 64); x = from(src + tt); }
+          else if (g === 'pitch') x = from(src + t * sp);
+          else if (g === 'stutter') { const tt = t % half; env *= piece(tt, half, 64, SR * 0.003); x = from(src + tt); } // half steps, in time: 15 ms repeats sounded like a stuck audio buffer
+          else x = from(src + t);
+          if (g === 'crush') { if (t % hold === 0) held = Math.round(x / Math.max(1e-6, top) * 4) / 4 * top; x = held; } // its steps are meant to be heard
+          out[at + t] = x * env * acc * Math.min(1, (stop - t) / rel);
         }
       }
+      const xf = Math.max(1, Math.min(SR * 0.003, len / 8)); // the plain sound at both edges, so the selection joins what's around it
+      for (let i = 0; i < xf; i++) { const m = i / xf, e = len - 1 - i; out[i] = seg[i] * (1 - m) + out[i] * m; out[e] = seg[e] * (1 - m) + out[e] * m; }
       break;
     }
     case 'sfreeze': { // hold the spectrum at the start of the selection and play it back with fresh random phases
@@ -2015,14 +2046,16 @@ function edit(op) {
   if (op.t === 'chain' && op.steps.some(st => st.t === 'stretch') && len + segLen * (Math.max(...op.steps.map(st => st.f || 1)) - 1) > MAX_FRAMES * 2) { toast('That would make the sound longer than 20 minutes. Select a shorter part.'); return; }
   if (op.t === 'extend' && segLen < S.rate * 0.2) { toast('Select at least 0.2 s of sound to extend from.'); return; }
   if (op.t === 'extend' && len + segLen * op.amt > MAX_FRAMES * 2) { toast('That would make the sound longer than 20 minutes. Select a shorter part or add less.'); return; }
-  const wasPlaying = !!P.src, wasRegion = P.region, at = Math.round(playPos() * P.rate); stop(false);
+  const wasPlaying = !!P.src; if (!wasPlaying) stop(false); // while playing, the old version plays on until the new one is ready
   op.a = a; op.b = b; op.selBefore = S.sel;
   S.ops.push(op);
-  S.sel = applyOp(op);
+  S.sel = applyOp(op); holdLevels();
   if (S.sel && S.sel[0] === 0 && S.sel[1] === 1 && !op.selBefore) S.sel = null;
   S.view = [0, 1];
   updateStats(); draw(); updateEdit();
   if (!wasPlaying) return;
+  if (!P.src) { play(0); return; }
+  const wasRegion = P.region, at = Math.round(playPos() * P.rate);
   if ($('loop').checked && !wasRegion) play(placeAfter(op, at, len, segLen) / S.rate); // Loop all: the whole sound goes on from the same place
   else S.sel ? play(0, selRegion()) : play(0);
 }
